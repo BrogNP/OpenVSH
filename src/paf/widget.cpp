@@ -1,6 +1,7 @@
 #include "paf/widget.h"
 
 #include <bit>
+#include <utility>
 
 namespace paf {
 namespace {
@@ -66,6 +67,26 @@ void AnimatedPosition::Update(const FrameClock& clock) {
               from_.z + (target_.z - from_.z) * t};
 }
 
+void AnimatedValue::Set(float value) {
+    value_ = value;
+    timer_.reset();
+}
+
+void AnimatedValue::MoveTo(float target, float duration_ms, const FrameClock& clock,
+                           Curve curve) {
+    if (duration_ms <= 0.0f) return Set(target);
+    from_ = value_;
+    target_ = target;
+    timer_.emplace(clock, duration_ms, 0.0f, curve);
+}
+
+void AnimatedValue::Update(const FrameClock& clock) {
+    if (!timer_) return;
+    const float t = timer_->Step(clock);
+    if (timer_->state() == PhTimer::State::Done) return Set(target_);
+    value_ = from_ * (1.0f - t) + target_ * t;
+}
+
 PhWidget::PhWidget(const Rco::Node& node, const LayoutTable& table)
     : name_(node.name), position_(WidgetAttributes::Read(node).position.Resolve(table)) {}
 
@@ -75,5 +96,59 @@ PhWidget::~PhWidget() {
 
 PhWidget* PhWidget::Focused() { return g_focused; }
 void PhWidget::SetFocus() { g_focused = this; }
+
+PhWidget& PhWidget::AddChild(std::unique_ptr<PhWidget> child) {
+    return *children_.emplace_back(std::move(child));
+}
+
+void PhWidget::UpdateChildren(const FrameClock& clock) {
+    for (const auto& child : children_) child->Update(clock);
+}
+
+void PhWidget::SetTimer(int id, float ms, std::function<void()> expired) {
+    timers_.insert_or_assign(id, Timer{ms, std::move(expired)});
+}
+
+void PhWidget::UpdateTimers(const FrameClock& clock) {
+    std::vector<std::function<void()>> due;
+    for (auto timer = timers_.begin(); timer != timers_.end();) {
+        timer->second.left_ms -= clock.GetFrameTime() * 1000.0f;
+        if (timer->second.left_ms > 0.0f) {
+            ++timer;
+            continue;
+        }
+        due.push_back(std::move(timer->second.expired));
+        timer = timers_.erase(timer);
+    }
+    for (const auto& expired : due) expired();
+}
+
+void PhPlane::StartTextureAnimation(int frames, float frame_ms) {
+    frames_ = frames;
+    frame_ms_ = frame_ms;
+    elapsed_ms_ = 0.0f;
+}
+
+void PhPlane::Update(const FrameClock& clock) {
+    offset.Update(clock);
+    alpha.Update(clock);
+    elapsed_ms_ += clock.GetFrameTime() * 1000.0f;
+}
+
+Vec3 PhPlane::Centre() const {
+    const Vec3& from = position();
+    const Vec3& by = offset.value();
+    const float edge = anchor_ == anchor::Right ? -size_.x / 2 : 0.0f;
+    return {from.x + by.x + edge, from.y + by.y, from.z + by.z};
+}
+
+void PhPlane::DrawAt(DrawContext& context, const Vec3& at) const {
+    if (!texture_ || alpha.value() <= 0.0f) return;
+    const Vec3 centre = Centre();
+    const float height = 1.0f / static_cast<float>(frames_);
+    DrawSprite(context, *texture_, {at.x + centre.x, at.y + centre.y, at.z + centre.z}, size_,
+               {1.0f, 1.0f, 1.0f, alpha.value()},
+               {0.0f, static_cast<float>(frame()) * height, 1.0f, height});
+}
 
 }  // namespace paf

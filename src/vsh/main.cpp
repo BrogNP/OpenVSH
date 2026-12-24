@@ -48,8 +48,8 @@ constexpr const char* kUsage =
     "           [--keys <keys>] [--time <YYYY-MM-DDThh:mm>] [--skip-boot]\n"
     "           [--record-sound <file>]\n"
     "--show-layout draws a box where each category icon belongs.\n"
-    "--keys presses L, R, U and D in turn once the rows have loaded, for screenshots;\n"
-    "a dot waits as long as a key.\n"
+    "--keys presses L, R, U, D, X (cross) and O (circle) in turn once the rows have\n"
+    "loaded, for screenshots; a dot waits as long as a key.\n"
     "--time sets the clock, which decides the colours of the background.\n"
     "--skip-boot goes straight to the XMB.\n"
     "--record-sound writes what is played as raw 32-bit floats at 48 kHz, for checks.\n"
@@ -79,7 +79,7 @@ Options ParseOptions(int argc, char** argv, const std::filesystem::path& program
         } else if (name == "--record-sound") {
             options.sound_file = value;
         } else if (name == "--keys") {
-            if (value.find_first_not_of("LRUD.") != value.npos) throw std::runtime_error(kUsage);
+            if (value.find_first_not_of("LRUDXO.") != value.npos) throw std::runtime_error(kUsage);
             options.keys = value;
         } else if (name == "--time") {
             std::istringstream text{std::string(value)};
@@ -138,6 +138,8 @@ std::uint32_t ScriptedButtons(std::string_view keys, float ms) {
         case 'R': return paf::pad::Right;
         case 'U': return paf::pad::Up;
         case 'D': return paf::pad::Down;
+        case 'X': return paf::pad::Cross;
+        case 'O': return paf::pad::Circle;
         default: return 0;
     }
 }
@@ -180,6 +182,8 @@ int Run(const Options& options, const std::filesystem::path& program_folder) {
     paf::FrameClock clock;
     paf::FrameClock::SetCurrent(&clock);
     paf::KeyRepeat keys;
+    // Another registry setting, which outside Asia makes Cross decide.
+    keys.SetKeyAssign(paf::KeyRepeat::KeyAssign::CrossDecides);
     paf::KeyRepeat::SetCurrent(&keys);
 
     // Outlives the views, which play through it, and ends before what it calls.
@@ -217,9 +221,7 @@ int Run(const Options& options, const std::filesystem::path& program_folder) {
         jobs.Dispatch();
         for (const paf::KeyEvent& event : keys.Update(
                  window->Buttons() | ScriptedButtons(options.keys, shown_ms), ms)) {
-            if (paf::PhWidget* const focused = paf::PhWidget::Focused()) {
-                focused->OnKeycode(event, clock);
-            }
+            paf::View::DispatchKey(event, clock);
         }
         views.Update(clock);
         const auto markers =

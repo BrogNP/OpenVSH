@@ -127,20 +127,20 @@ void DrawBootLogo(paf::DrawContext& context, float seconds) {
 // The events of anim_coldboot2, from the table at 0x9CBC0.
 constexpr paf::ViewEvent kEvents[] = {
     {"anim_coldboot_BootBG2",  // 0x110DC
-     [](paf::View*) {
+     [](paf::View*, const paf::EventArgs&) {
          if (g_scene) g_scene->scene().StartColdBoot(platform::LocalTime());
      }},
     {"anim_coldboot_NormalBG2",  // 0x11B20
-     [](paf::View*) {
+     [](paf::View*, const paf::EventArgs&) {
          if (g_scene) g_scene->scene().EndColdBoot(platform::LocalTime());
      }},
     {"anim_coldboot_ShowGUI",  // 0x4110
-     [](paf::View* view) {
+     [](paf::View* view, const paf::EventArgs&) {
          if (g_scene) g_scene->scene().FollowClockAgain();
          view->Notify(0);
      }},
     {"anim_coldboot_Finished",  // 0x3C10
-     [](paf::View* view) {
+     [](paf::View* view, const paf::EventArgs&) {
          view->PageClose("page_coldboot");
          g_boot_logo.reset();
      }},

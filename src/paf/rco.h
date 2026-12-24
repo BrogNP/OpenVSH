@@ -27,6 +27,7 @@ public:
         Page = 0x801,
         XMenu = 0x804,
         XList = 0x805,
+        XmList = 0x806,  // a list on its own, as in the settings
         AnimationTable = 0x900,
         Animation = 0x901,
         AnimationDelay = 0x907,
@@ -63,11 +64,20 @@ public:
     std::expected<std::u16string, std::string> Text(std::uint16_t language,
                                                     std::string_view name) const;
 
-    // What an AnimationEvent step calls, for example
-    // native:/anim_coldboot_ShowGUI. Empty if the step names nothing.
-    std::string EventName(const Node& step) const;
+    // The string that a node refers to, such as the text of a menu's item. Empty
+    // if it refers to none.
+    std::expected<std::u16string, std::string> TextOf(std::uint16_t language,
+                                                      const Node& node) const;
+
+    // What a node's reference at `offset` calls, for example
+    // native:/anim_coldboot_ShowGUI. Empty if it names nothing.
+    std::string EventName(const Node& node, std::size_t offset = 0) const;
 
 private:
+    std::expected<std::u16string, std::string> TextAt(std::uint16_t language,
+                                                      std::string_view name,
+                                                      std::uint32_t index) const;
+
     // The strings of one language: a UTF-16 block the text nodes point into.
     struct TextBlock {
         std::uint16_t language;

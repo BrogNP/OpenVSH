@@ -81,6 +81,8 @@ PhXmBar::PhXmBar(const Rco& rco, const Rco::Node& node, const LayoutTable& table
       spacing_(table.Factor(10)),
       gap_left_(table.Factor(11)),
       gap_right_(table.Factor(12)),
+      depth_x_(table.Factor(22)),
+      depth_y_(table.Factor(26)),
       label_y_(table.Grid(kLabelY)),
       label_size_(table.Grid(kLabelSize)) {
     // The node also stores a list count at 0x58. The firmware creates that many
@@ -89,7 +91,7 @@ PhXmBar::PhXmBar(const Rco& rco, const Rco::Node& node, const LayoutTable& table
         const Rco::Node& list = rco.node(child);
         if (list.type != Rco::XList) continue;
         lists_.push_back({list.name, {}, XmListAppear(table),
-                          std::make_unique<PhXmList>(table), nullptr, {}, {}});
+                          std::make_unique<PhXmList>(list.name, table), nullptr, {}, {}});
         lists_.back().items->on_scroll = [this] {
             if (on_scroll) on_scroll();
         };
@@ -165,6 +167,22 @@ void PhXmBar::Scroll(int step, float duration_ms, const FrameClock& clock) {
     if (on_cursor_move) on_cursor_move(current_, previous);
 }
 
+void PhXmBar::SetDepth(int depth, float duration_ms, const FrameClock& clock) {
+    const float d = static_cast<float>(depth) + (depth > 1 ? 0.5f : 0.0f);
+    const float shown = depth == 0 ? 1.0f : 0.0f;
+    shift_.MoveTo({depth_x_ * d, 0.0f, 0.0f}, duration_ms, clock);
+    top_label_alpha_.MoveTo(shown, duration_ms, clock);
+    lists_[current_].items->SetLabelAlpha(shown, duration_ms, clock);
+    for (int i = 0; i < count(); ++i) {
+        const bool selected = i == current_;
+        lists_[i].top_alpha.MoveTo(selected ? 1.0f : shown, duration_ms, clock);
+        if (selected) continue;
+        lists_[i].position.MoveTo(
+            {ListX(i) + spacing_ * 1.1f * d, depth_y_ * d, depth_x_ * 0.6f * d}, duration_ms,
+            clock);
+    }
+}
+
 void PhXmBar::SetFade(float alpha, float duration_ms, const FrameClock& clock) {
     fade_target_ = alpha;
     fade_from_ = fade_;
@@ -187,7 +205,10 @@ void PhXmBar::Update(const FrameClock& clock) {
         }
     }
     origin_.Update(clock);
+    shift_.Update(clock);
+    top_label_alpha_.Update(clock);
     for (List& list : lists_) {
+        list.top_alpha.Update(clock);
         list.position.Update(clock);
         list.appear.Update(clock);
         list.items->Update(clock);
@@ -212,10 +233,10 @@ void PhXmBar::Draw(DrawContext& context) const {
         if (list.label && LabelAlpha(i) >= kMinTextAlpha) {
             const Vec3 at = LabelPosition(i);
             const Vec3& offset = list.label->centre;
-            DrawSprite(context, list.label->texture, {at.x + offset.x, at.y + offset.y, 0.0f},
+            DrawSprite(context, list.label->texture, {at.x + offset.x, at.y + offset.y, at.z},
                        list.label->size, {1.0f, 1.0f, 1.0f, LabelAlpha(i)});
         }
-        list.items->Draw(context, ListPosition(i));
+        list.items->DrawAt(context, ListPosition(i));
     }
 }
 
@@ -227,18 +248,19 @@ int PhXmBar::FindList(std::string_view name) const {
 Vec3 PhXmBar::ListPosition(int index) const {
     const Vec3& list = lists_[index].position.value();
     const Vec3& origin = origin_.value();
-    return {position().x + origin.x + list.x, position().y + origin.y + list.y, 0.0f};
+    return {position().x + shift_.value().x + origin.x + list.x,
+            position().y + origin.y + list.y, list.z};
 }
 
 Vec3 PhXmBar::LabelPosition(int index) const {
     const Vec3 list = ListPosition(index);
-    return {list.x, list.y + label_y_, 0.0f};
+    return {list.x, list.y + label_y_, list.z};
 }
 
 Vec3 PhXmBar::IconPosition(int index) const {
     const Vec3 list = ListPosition(index);
     const Vec3& icon = lists_[index].appear.position();
-    return {list.x + icon.x, list.y + icon.y, 0.0f};
+    return {list.x + icon.x, list.y + icon.y, list.z};
 }
 
 }  // namespace paf

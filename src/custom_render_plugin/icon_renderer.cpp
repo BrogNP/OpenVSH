@@ -157,9 +157,8 @@ void IconRenderer::Draw(paf::DrawContext& context, int number, const paf::Vec3& 
     const float turn = static_cast<float>(frame_) * 2.0f * kPi / 700.0f;
     const float scale = size.x * 1.05f;  // 0x91E5C
     const float refraction = s(Setting::RefrScl);
-    // Every paf::PhCamera sits 2.5 screen heights back (0x3A2270).
     constexpr float kScreenWidth = 1920.0f, kScreenHeight = 1080.0f;
-    constexpr float kCameraDistance = kScreenHeight * 2.5f;
+    const float depth = paf::DepthScale(centre.z);
     // The firmware picks the bias, and a supersampled shader at 720 lines and
     // below, from the output height. Only the bias is ported.
     const float mip_bias =
@@ -178,12 +177,12 @@ void IconRenderer::Draw(paf::DrawContext& context, int number, const paf::Vec3& 
                         s(Setting::RefrB) * refraction, s(Setting::RefrTweak)};
     // The camera as seen from the icon: the last row of the inverse of its matrix
     // (0x40754), less the constant at 0x943A0.
-    c.eye = {-centre.x - 400.0f, -centre.y, kCameraDistance - centre.z, scale};
+    c.eye = {-centre.x - 400.0f, -centre.y, paf::kCameraDistance - centre.z, scale};
     c.env_rot = {std::cos(turn), std::sin(turn), 1.0f, 0.0f};
     c.shadow = {s(Setting::ShadowStren), s(Setting::ShadowX), s(Setting::ShadowY), 0.0f};
     c.luminance = LuminanceCurve(s(Setting::Glass));
-    c.rect = {centre.x / (kScreenWidth / 2), centre.y / (kScreenHeight / 2),
-              scale / (kScreenWidth / 2), scale / (kScreenHeight / 2)};
+    c.rect = {centre.x * depth / (kScreenWidth / 2), centre.y * depth / (kScreenHeight / 2),
+              scale * depth / (kScreenWidth / 2), scale * depth / (kScreenHeight / 2)};
     // 0x6FD80: the pixels around the icon, icons drawn before it included. They
     // stay sharp: REFR BLUR picks a mipmap level, but the copy has only one.
     const int scale_up =

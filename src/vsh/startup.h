@@ -5,12 +5,6 @@
 
 namespace vsh {
 
-// The XMB's interface on xmb_plugin, 'XMB2'. Only the first entry is known.
-inline constexpr int kXmbInterface = 0x584D4232;
-struct XmbInterface {
-    void (*show)(int mode);  // 0x10 normally, 0x11 in some restart cases
-};
-
 // The path from the first frame to a visible XMB, for cooperation mode 0.
 // See docs/research/startup.md, sections 3 to 5.
 class Startup {

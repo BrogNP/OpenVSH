@@ -210,7 +210,21 @@ std::expected<std::vector<std::vector<std::uint8_t>>, std::string> Rco::SoundDat
 }
 
 std::expected<std::u16string, std::string> Rco::Text(std::uint16_t language,
-                                                     std::string_view name) const try {
+                                                     std::string_view name) const {
+    return TextAt(language, name, 0);
+}
+
+// A reference of kind 0x401, then the string's place in the table.
+std::expected<std::u16string, std::string> Rco::TextOf(std::uint16_t language,
+                                                       const Node& node) const {
+    if (node.data.size() < 8 || node.U16(0) != 0x401) return {};
+    return TextAt(language, {}, node.U32(4));
+}
+
+// By name, or by place if there is no name.
+std::expected<std::u16string, std::string> Rco::TextAt(std::uint16_t language,
+                                                       std::string_view name,
+                                                       std::uint32_t index) const try {
     const auto block = std::ranges::find(texts_, language, &TextBlock::language);
     if (block == texts_.end()) {
         return std::unexpected(std::format("no text for language {}", language));
@@ -220,14 +234,15 @@ std::expected<std::u16string, std::string> Rco::Text(std::uint16_t language,
         if (node.type != TextLanguage || node.U16(0) != language) continue;
         if (node.U16(2) != 1) return std::unexpected("unsupported text format");
         const std::uint32_t count = node.U32(4);
-        for (std::uint32_t i = 0; i < count; ++i) {
+        for (std::uint32_t i = name.empty() ? index : 0; i < count; ++i) {
             const std::size_t entry = 8 + std::size_t{12} * i;
             const std::uint32_t label = node.U32(entry);
             // The table's strings all end in a zero, so comparing one more byte
             // than the name is enough.
-            if (label >= labels_.size() || labels_.size() - label <= name.size() ||
-                !std::equal(name.begin(), name.end(), labels_.begin() + label) ||
-                labels_[label + name.size()] != 0) {
+            if (!name.empty() &&
+                (label >= labels_.size() || labels_.size() - label <= name.size() ||
+                 !std::equal(name.begin(), name.end(), labels_.begin() + label) ||
+                 labels_[label + name.size()] != 0)) {
                 continue;
             }
             const auto strings = Inflate(block->packed, block->size);
@@ -241,17 +256,18 @@ std::expected<std::u16string, std::string> Rco::Text(std::uint16_t language,
             return text;
         }
     }
-    return std::unexpected(std::format("no text named {}", name));
+    return std::unexpected(name.empty() ? std::format("no text number {}", index)
+                                        : std::format("no text named {}", name));
 } catch (const std::exception& error) {
     return std::unexpected(std::string(error.what()));
 }
 
-// The step holds a reference: a kind, 0x400 for an event, then an offset.
-std::string Rco::EventName(const Node& step) const {
-    if (step.data.size() < 8 || step.U16(0) != 0x400) return {};
-    const std::uint32_t offset = step.U32(4);
-    if (offset >= events_.size()) return {};
-    const auto begin = events_.begin() + offset;
+// A reference is a kind, 0x400 for an event, then an offset.
+std::string Rco::EventName(const Node& node, std::size_t offset) const {
+    if (node.data.size() < offset + 8 || node.U16(offset) != 0x400) return {};
+    const std::uint32_t name = node.U32(offset + 4);
+    if (name >= events_.size()) return {};
+    const auto begin = events_.begin() + name;
     return {begin, std::find(begin, events_.end(), std::uint8_t{0})};
 }
 

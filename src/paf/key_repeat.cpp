@@ -28,6 +28,16 @@ KeyRepeat* KeyRepeat::Current() { return g_current; }
 void KeyRepeat::SetCurrent(KeyRepeat* keys) { g_current = keys; }
 
 std::vector<KeyEvent> KeyRepeat::Update(std::uint32_t buttons, float frame_ms) {
+    if (locks_ > 0) return {};
+    if (assign_ == KeyAssign::CrossDecides) {
+        const std::uint32_t others = buttons & ~(pad::Circle | pad::Cross);
+        buttons = others | (buttons & pad::Circle ? pad::Cross : 0u) |
+                  (buttons & pad::Cross ? pad::Circle : 0u);
+    }
+    return Read(buttons, frame_ms);
+}
+
+std::vector<KeyEvent> KeyRepeat::Read(std::uint32_t buttons, float frame_ms) {
     if (const std::uint32_t released = held_ & ~buttons) {
         std::vector<KeyEvent> events;
         for (std::size_t i = 0; i < kMappings.size(); ++i) {

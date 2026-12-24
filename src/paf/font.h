@@ -27,13 +27,6 @@ struct TextImage {
 // room around it. vsh.elf: 0x408544.
 PAF_API gfx::Image MakeTextGlow(const gfx::Image& line);
 
-// Where the text sits relative to its position (style 0x12): one value from each
-// group. vsh.elf: 0x38DAD0.
-namespace anchor {
-inline constexpr std::uint16_t Centre = 0x00, Left = 0x01;
-inline constexpr std::uint16_t Middle = 0x00, Top = 0x10, Baseline = 0x30;
-}  // namespace anchor
-
 struct TextStyle {
     float size;  // in pixels
     std::uint16_t anchor = anchor::Centre | anchor::Baseline;

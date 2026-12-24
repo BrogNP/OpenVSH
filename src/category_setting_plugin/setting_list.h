@@ -7,6 +7,8 @@ namespace category_setting {
 
 // A row of Settings. Table 0x8F40.
 struct Setting {
+    int plugin;    // that makes the submenu; see xmb_plugin's kModules
+    int argument;  // which of the plugin's submenus
     int id;
     int icon;           // of custom_render_plugin, or 0 for the image tex_edy
     const char* title;  // in the view's resource

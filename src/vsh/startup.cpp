@@ -3,6 +3,7 @@
 #include "basic_plugins/interface.h"
 #include "custom_render_plugin/interface.h"
 #include "paf/log.h"
+#include "xmb_plugin/interface.h"
 
 #include <functional>
 #include <utility>
@@ -93,14 +94,14 @@ void Startup::HandOff() {
 void Startup::ShowXmb() {
     paf::View* const view = paf::View::Find("xmb_plugin");
     const auto* xmb =
-        view ? static_cast<const XmbInterface*>(view->GetInterface(kXmbInterface)) : nullptr;
+        view ? static_cast<const xmb::Interface*>(view->GetInterface(xmb::kInterface)) : nullptr;
     if (!xmb) {
         // The firmware returns silently here.
         paf::Log("startup: xmb_plugin has no XMB2 interface, so there is no XMB to show");
         phase_ = Phase::XmbMissing;
         return;
     }
-    xmb->show(0x10);
+    xmb->command(xmb::kShow);
     basic_plugins::ShowBackground(500.0f, true);
     phase_ = Phase::XmbShown;
 }

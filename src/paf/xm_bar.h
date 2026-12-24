@@ -69,6 +69,10 @@ public:
     void ShowFade(float duration_ms, const FrameClock& clock) { SetFade(1.0f, duration_ms, clock); }
     void HideFade(float duration_ms, const FrameClock& clock) { SetFade(0.0f, duration_ms, clock); }
 
+    // Makes room for submenus: the bar moves left, only the selected category keeps
+    // its icon, and its name and row texts fade. 0 goes back. xmb_plugin 0x2838.
+    void SetDepth(int depth, float duration_ms, const FrameClock& clock);
+
     int count() const { return static_cast<int>(lists_.size()); }
     int current() const { return current_; }
     const std::string& list_name(int index) const { return lists_[index].name; }
@@ -79,7 +83,9 @@ public:
     int FindList(std::string_view name) const;
     Vec3 IconPosition(int index) const;  // centre, in layout space
     Vec3 IconSize(int index) const { return lists_[index].appear.size(); }
-    float IconAlpha(int index) const { return lists_[index].appear.DrawnAlpha() * fade_; }
+    float IconAlpha(int index) const {
+        return lists_[index].appear.DrawnAlpha() * lists_[index].top_alpha.value() * fade_;
+    }
     void SetIcon(int index, std::unique_ptr<CustomDraw> icon);
     void SetTexture(int index, gfx::TextureId texture);
 
@@ -92,7 +98,10 @@ public:
     void SetLabel(int index, const Label& label) { lists_[index].label = label; }
     float label_size() const { return label_size_; }
     Vec3 LabelPosition(int index) const;  // middle of the baseline, in layout space
-    float LabelAlpha(int index) const { return lists_[index].appear.DrawnLabelAlpha() * fade_; }
+    float LabelAlpha(int index) const {
+        return lists_[index].appear.DrawnLabelAlpha() * lists_[index].top_alpha.value() *
+               top_label_alpha_.value() * fade_;
+    }
 
     // Left or Right is about to change the category (0x80007). A list whose own
     // on_scroll nobody replaces raises this too. 0x3AE550.
@@ -109,6 +118,7 @@ private:
         std::unique_ptr<CustomDraw> icon;
         std::optional<gfx::TextureId> texture;
         std::optional<Label> label;
+        AnimatedValue top_alpha{1.0f};  // of the icon and the name
     };
 
     Vec3 ListPosition(int index) const;  // in layout space
@@ -119,6 +129,8 @@ private:
 
     std::vector<List> lists_;
     AnimatedPosition origin_;  // "xmbar_orig", which slides under a fixed focus point
+    AnimatedPosition shift_;   // for submenus
+    AnimatedValue top_label_alpha_{1.0f};
     int current_ = 0;
     float fade_ = 1.0f;
     float fade_from_ = 1.0f;
@@ -127,6 +139,8 @@ private:
     float spacing_;    // factor 10
     float gap_left_;   // factor 11, extra distance for lists before the current one
     float gap_right_;  // factor 12, the same for lists after it
+    float depth_x_;    // factor 22, how far the bar moves for each submenu
+    float depth_y_;    // factor 26, how far the other lists move
     float label_y_;
     float label_size_;
 };

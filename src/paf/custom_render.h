@@ -18,6 +18,11 @@ struct DrawContext {
     gfx::PipelineId sprite;       // see gfx::Renderer::SpritePipeline
 };
 
+// The camera looks at the plane z = 0 from 2.5 screen heights away and shows it at
+// its own scale, so content behind it shrinks towards the middle. 0x3A2270.
+inline constexpr float kCameraDistance = 1080.0f * 2.5f;
+inline float DepthScale(float z) { return kCameraDistance / (kCameraDistance - z); }
+
 // A textured rectangle in layout space, tinted by an RGBA colour.
 // `region` is the part of the texture to show: offset, then scale.
 // vsh.elf: paf::PhSPrim::Render 0x36F2B8.

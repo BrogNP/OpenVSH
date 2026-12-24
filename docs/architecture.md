@@ -51,6 +51,7 @@ In CMake, `vsh` sets `ENABLE_EXPORTS` and each plugin is a `MODULE` library link
 | `src/xmb_plugin` | `xmb_plugin.sprx`: the category bar |
 | `src/explore_plugin` | `explore_plugin.sprx`: the rows of every category but Settings |
 | `src/category_setting_plugin` | `category_setting_plugin.sprx`: the rows of Settings |
+| `src/sysconf_plugin` | `sysconf_plugin.sprx`: the submenus of Settings, of which only Sound Settings opens |
 | `src/xmbml` | Reader for the XML files that describe categories |
 | `src/vsh` | Startup sequence and frame loop |
 | `src/gfx` | Vulkan |

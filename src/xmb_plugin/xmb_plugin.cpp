@@ -10,17 +10,23 @@
 #include "paf/timer.h"
 #include "paf/view.h"
 #include "paf/xm_bar.h"
-#include "vsh/startup.h"
+#include "xmb_plugin/interface.h"
 
 #include <algorithm>
 #include <iterator>
+#include <optional>
+#include <string>
 #include <string_view>
+#include <utility>
 
 namespace {
 
 paf::View* g_view = nullptr;
 
 constexpr float kFadeMs = 200.0f;  // 0x17FD8
+constexpr float kMoveMs = 200.0f;  // +0x520, set from 0x17FBC
+
+unsigned g_state = 0;  // +0x524
 
 // In category order. Names 0x1A814, icon numbers 0x1A0F8, bitmaps 0x1A6F4 and
 // strings 0x1A6CC.
@@ -107,12 +113,32 @@ void SetLabels(paf::View& explore) {
     }
 }
 
-// xmb_plugin: 0x4BD8.
-void Show(int mode) {
-    if (!g_view || (mode != 0x10 && mode != 0x11)) {
-        paf::Log("xmb_plugin: show mode {:#x} is not implemented", mode);
+// 0x2838. Only the depth of submenus can change so far.
+void SetState(unsigned value, unsigned mask) {
+    paf::PhXmBar* const bar = Bar();
+    const unsigned before = g_state;
+    const unsigned now = (before & ~mask) | (value & mask);
+    if (!bar || now == before) return;
+    if ((now ^ before) & ~xmb::kDepth) {
+        paf::Log("xmb_plugin: state {:#x} is not implemented", now);
         return;
     }
+    // The firmware tells every category. The others are out of sight.
+    const paf::View* const view = paf::View::Find("category_setting_plugin");
+    const auto* const settings = view ? static_cast<const category_setting::Interface*>(
+                                            view->GetInterface(category_setting::kInterface))
+                                      : nullptr;
+    const int depth = static_cast<int>(now & xmb::kDepth);
+    if (settings && depth == 0) settings->restore_labels();
+    if (settings && (before & xmb::kDepth) == 0) settings->release_labels();
+    bar->SetDepth(depth, kMoveMs, paf::FrameClock::Current());
+    g_state = now;
+    if (settings && bar->list_name(bar->current()) == "list_sysconf") {
+        settings->on_state(kMoveMs, now, mask);
+    }
+}
+
+void Show() {
     if (!g_view->PageOpen("page_xmb")) return;
     paf::PhXmBar* const bar = Bar();
     if (!bar) return;
@@ -121,6 +147,7 @@ void Show(int mode) {
     // and 0x2838).
     bar->HideFade(0.0f, paf::FrameClock::Current());
     bar->ShowFade(kFadeMs * 1.2f, paf::FrameClock::Current());
+    g_state = xmb::kShown;
     SetIcons(*bar);
     bar->on_cursor_move = [bar](int now, int before) {
         // 0xA3E8.
@@ -152,12 +179,83 @@ void Show(int mode) {
                     });
 }
 
-vsh::XmbInterface g_xmb{.show = Show};
+// 0x4BD8.
+void Command(int command) {
+    switch (command) {
+        case xmb::kShow:
+        case xmb::kShowAfterRestart:
+            Show();
+            break;
+        case xmb::kReturn:
+            SetState(xmb::kShown, xmb::kDepth | 0x1C0);
+            if (paf::PhXmBar* const bar = Bar()) bar->SetFocus();
+            break;
+        case xmb::kReportFocus:  // nothing listens yet
+            break;
+        default:
+            paf::Log("xmb_plugin: command {:#x} is not implemented", command);
+    }
+}
+
+xmb::Interface g_xmb{
+    .command = Command, .state = [] { return g_state; }, .set_state = SetState};
+
+// 0x1ADE0 on. These are the ones that Settings opens.
+struct Module {
+    int id;
+    const char* name;
+};
+constexpr Module kModules[] = {
+    {xmb::kSysconf, "sysconf_plugin"},
+    {xmb::kNetconf, "netconf_plugin"},
+    {xmb::kSoftwareUpdate, "software_update_plugin"},
+    {xmb::kEdy, "edy_plugin"},
+};
+
+struct Request {
+    xmb::ModuleLoaded loaded;
+    const void* argument;
+};
+std::optional<Request> g_request;  // one at a time
+
+const Module* FindModule(int id) {
+    const auto found = std::ranges::find(kModules, id, &Module::id);
+    return found == std::end(kModules) ? nullptr : &*found;
+}
+
+void FinishRequest(bool ok) {
+    if (const auto request = std::exchange(g_request, {})) request->loaded(ok, request->argument);
+}
+
+xmb::ModuleInterface g_modules{
+    .is_loaded =
+        [](int id) {
+            const Module* const module = FindModule(id);
+            return module && paf::View::Find(module->name);
+        },
+    .load =
+        [](int id, xmb::ModuleLoaded loaded, const void* argument) {
+            const Module* const module = FindModule(id);
+            if (!module || g_request) return;
+            g_request = {loaded, argument};
+            const std::string name = module->name;
+            paf::View::Load({.name = name,
+                             .module = "/dev_flash/vsh/module/" + name + ".sprx",
+                             .resource = "/dev_flash/vsh/resource/" + name + ".rco"},
+                            [](paf::View&) { FinishRequest(true); },
+                            [] { FinishRequest(false); });
+        },
+    .unload =
+        [](int id) {
+            if (const Module* const module = FindModule(id)) paf::View::Unload(module->name);
+        },
+};
 
 paf::ViewCallbacks g_callbacks{
     .init = [](paf::View* view) {
         g_view = view;
-        view->SetInterface(vsh::kXmbInterface, &g_xmb);
+        view->SetInterface(xmb::kInterface, &g_xmb);
+        view->SetInterface(xmb::kModuleInterface, &g_modules);
     },
     .start = nullptr,
     .unknown2 = nullptr,

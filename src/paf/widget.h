@@ -8,8 +8,12 @@
 #include "paf/timer.h"
 
 #include <array>
+#include <functional>
+#include <map>
+#include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace paf {
 
@@ -18,6 +22,13 @@ struct Vec3 {
     float x = 0.0f, y = 0.0f, z = 0.0f;
     bool operator==(const Vec3&) const = default;
 };
+
+// Where content sits relative to its position (style 0x12): one value from each
+// group. vsh.elf: 0x38DAD0.
+namespace anchor {
+inline constexpr std::uint16_t Centre = 0x00, Left = 0x01, Right = 0x02;
+inline constexpr std::uint16_t Middle = 0x00, Top = 0x10, Baseline = 0x30;
+}  // namespace anchor
 
 // An authored vector whose components each name a layout table entry.
 // vsh.elf: paf::PhApplication::CalcLayoutValue 0x373A50.
@@ -58,27 +69,100 @@ private:
     std::optional<PhTimer> timer_;
 };
 
+// The same for a single number, such as an opacity.
+class PAF_API AnimatedValue {
+public:
+    explicit AnimatedValue(float value) : value_(value) {}
+
+    float value() const { return value_; }
+    void Set(float value);
+    // A duration of 0 applies at once.
+    void MoveTo(float target, float duration_ms, const FrameClock& clock,
+                Curve curve = Curve::Damp);
+    void Update(const FrameClock& clock);
+
+private:
+    float value_;
+    float from_ = 0.0f;
+    float target_ = 0.0f;
+    std::optional<PhTimer> timer_;
+};
+
 class PAF_API PhWidget {
 public:
     PhWidget(const Rco::Node& node, const LayoutTable& table);
+    explicit PhWidget(std::string name) : name_(std::move(name)) {}
     virtual ~PhWidget();
     PhWidget(const PhWidget&) = delete;
     PhWidget& operator=(const PhWidget&) = delete;
 
     const std::string& name() const { return name_; }
     const Vec3& position() const { return position_; }
+    void SetPosition(const Vec3& position) { position_ = position; }
+
+    // Children draw after their parent, placed relative to it.
+    PhWidget& AddChild(std::unique_ptr<PhWidget> child);
+    void UpdateChildren(const FrameClock& clock);
+
+    // Calls `expired` once, after this time. Setting a timer again replaces it.
+    // vsh.elf: paf_0x12BB8E3F.
+    void SetTimer(int id, float ms, std::function<void()> expired);
+    void UpdateTimers(const FrameClock& clock);
 
     virtual void OnKeycode(const KeyEvent&, const FrameClock&) {}
     virtual void Update(const FrameClock&) {}
-    virtual void Draw(DrawContext&) const {}
+    virtual void Draw(DrawContext& context) const { DrawAt(context, {}); }
+    virtual void DrawAt(DrawContext&, const Vec3&) const {}
 
     // The one widget that receives keys, or null.
     static PhWidget* Focused();
     void SetFocus();
 
 private:
+    struct Timer {
+        float left_ms;
+        std::function<void()> expired;
+    };
+
     std::string name_;
     Vec3 position_;
+    std::map<int, Timer> timers_;
+
+protected:
+    std::vector<std::unique_ptr<PhWidget>> children_;
+};
+
+// An image. vsh.elf: paf::PhPlane.
+class PAF_API PhPlane : public PhWidget {
+public:
+    using PhWidget::PhWidget;
+
+    void SetTexture(gfx::TextureId texture) { texture_ = texture; }
+    void SetSize(const Vec3& size) { size_ = size; }
+    // Shows frames that are stacked in one image, top first, in a loop.
+    // vsh.elf: vsh::TextureAnimation_Start.
+    void StartTextureAnimation(int frames, float frame_ms);
+
+    void Update(const FrameClock& clock) override;
+    // `at` is where the plane's position is measured from.
+    void DrawAt(DrawContext& context, const Vec3& at) const override;
+
+    AnimatedPosition offset;  // from its position
+    AnimatedValue alpha{1.0f};
+
+    int frame() const { return static_cast<int>(elapsed_ms_ / frame_ms_) % frames_; }
+    // Centre, relative to the parent. The plane's position is its right edge if
+    // the anchor (style 0x12) is Right.
+    Vec3 Centre() const;
+    void SetAnchor(std::uint16_t anchor) { anchor_ = anchor; }
+
+private:
+    std::optional<gfx::TextureId> texture_;
+    Vec3 size_;
+    std::uint16_t anchor_ = 0;
+    int frames_ = 1;
+    float frame_ms_ = 1.0f;
+    float elapsed_ms_ = 0.0f;
 };
 
 }  // namespace paf

@@ -25,6 +25,8 @@
 #include "paf_ext/ac3.h"
 #include "platform/path_resolver.h"
 #include "raf/player.h"
+#include "sysconf_plugin/setting_page.h"
+#include "sysconf_plugin/sound_config.h"
 #include "xmbml/xmbml.h"
 
 #include <algorithm>
@@ -121,6 +123,50 @@ void TestKeyRepeat() {
     EXPECT(pair.Update(pad::Up | pad::Cross, 10.0f).size() == 1);
     EXPECT(pair.Update(pad::Up | pad::Cross, 10.0f).size() == 1);
     EXPECT(pair.Update(0, 10.0f).size() == 2);
+
+    // Either button can decide.
+    paf::KeyRepeat west;
+    west.SetKeyAssign(paf::KeyRepeat::KeyAssign::CrossDecides);
+    EXPECT((west.Update(pad::Cross, 10.0f) == Events{KeyEvent{Keycode::Decide, true, false}}));
+    EXPECT((west.Update(pad::Circle, 10.0f) == Events{KeyEvent{Keycode::Decide, false, false}}));
+    EXPECT((west.Update(pad::Circle, 10.0f) == Events{KeyEvent{Keycode::Cancel, true, false}}));
+
+    // Nothing is read while locked, and locks add up.
+    paf::KeyRepeat locked;
+    locked.Lock();
+    locked.Lock();
+    locked.Unlock();
+    EXPECT(locked.Update(pad::Up, 10.0f).empty());
+    locked.Unlock();
+    EXPECT(locked.Update(pad::Up, 10.0f).size() == 1);
+}
+
+void TestPlane() {
+    const paf::FrameClock clock;
+    paf::PhPlane plane("arrow");
+    plane.SetSize({30.0f, 30.0f, 0.0f});
+    plane.SetAnchor(paf::anchor::Right);
+    EXPECT(plane.Centre().x == -15.0f);
+    plane.offset.MoveTo({-104.8f, 0.0f, 0.0f}, 120.0f, clock);
+    plane.alpha.Set(0.0f);
+    plane.alpha.MoveTo(1.0f, 100.0f, clock, paf::Curve::Linear);
+    plane.StartTextureAnimation(14, 100.0f);
+    for (int i = 0; i < 3; ++i) plane.Update(clock);
+    EXPECT(plane.alpha.value() > 0.3f && plane.alpha.value() < 0.7f && plane.frame() == 0);
+    for (int i = 0; i < 12; ++i) plane.Update(clock);
+    EXPECT(plane.alpha.value() == 1.0f && plane.frame() == 2);
+    for (int i = 0; i < 72; ++i) plane.Update(clock);
+    EXPECT(Near(plane.Centre().x, -119.8f, 0.01f));
+    EXPECT(plane.frame() == 0);  // 1450 ms: round again
+
+    int calls = 0;
+    plane.SetTimer(1, 40.0f, [&] { ++calls; });
+    plane.UpdateTimers(clock);
+    EXPECT(calls == 0);
+    for (int i = 0; i < 5; ++i) plane.UpdateTimers(clock);
+    EXPECT(calls == 1);
+
+    EXPECT(paf::DepthScale(0.0f) == 1.0f && Near(paf::DepthScale(-2700.0f), 0.5f));
 }
 
 void TestPaths() {
@@ -345,6 +391,30 @@ void TestBar(const paf::Rco& rco, const paf::Rco::Node& node, const paf::LayoutT
     EXPECT(bar.current() == 0);
     EXPECT(at(0, -395.0f) && at(1, -185.0f) && at(2, 15.0f) && at(9, 1415.0f));
 
+    // Opening a submenu moves the bar a place to the left and leaves one icon. The
+    // others move away and back.
+    bar.ScrollRight(0.0f, clock);
+    bar.Update(clock);
+    const auto settle = [&] {
+        for (int i = 0; i < 60; ++i) bar.Update(clock);
+    };
+    settle();
+    bar.SetDepth(1, 200.0f, clock);
+    settle();
+    EXPECT(Near(bar.IconPosition(1).x, -657.0f, 0.01f) && Near(bar.IconPosition(1).y, 260.0f));
+    EXPECT(bar.IconAlpha(1) == 1.0f && bar.LabelAlpha(1) == 0.0f);
+    EXPECT(bar.IconAlpha(0) == 0.0f && bar.IconAlpha(2) == 0.0f);
+    EXPECT(bar.items(1).LabelAlpha() == 0.0f);
+    EXPECT(Near(bar.IconPosition(2).x, -657.0f + 210.0f + 220.0f, 0.01f));
+    EXPECT(Near(bar.IconPosition(2).y, 257.0f, 0.01f));
+    EXPECT(Near(bar.IconPosition(2).z, -157.2f, 0.01f) && bar.IconPosition(1).z == 0.0f);
+    bar.SetDepth(0, 200.0f, clock);
+    settle();
+    EXPECT(at(0, -605.0f) && at(1, -395.0f) && at(2, -185.0f) && bar.IconPosition(2).z == 0.0f);
+    EXPECT(bar.items(1).LabelAlpha() == 1.0f);
+    bar.ScrollLeft(200.0f, clock);
+    settle();
+
     // Removing a category closes the gap and keeps the selection.
     const std::string after = bar.list_name(6);
     bar.DeleteList(5);
@@ -456,6 +526,82 @@ void TestList(const paf::LayoutTable& table) {
     paf::KeyRepeat::SetCurrent(nullptr);
 }
 
+// The rows of a submenu, which have a value, and what an open submenu does to the
+// rows of the category behind it.
+void TestSubmenuList(const paf::LayoutTable& table) {
+    using Text = paf::PhXmItem::Text;
+    const paf::FrameClock clock;
+    paf::PhXmList list("xlist", table);
+    list.SetItemType(2);
+    list.SetItemNum(3, 1, clock);
+    const auto settle = [&] {
+        for (int i = 0; i < 60; ++i) list.Update(clock);
+    };
+    EXPECT(Near(list.ItemPosition(0).y, 175.0f, 0.01f));
+    EXPECT(Near(list.ItemPosition(1).y, 0.0f, 0.01f));
+    EXPECT(Near(list.ItemPosition(2).y, -175.0f, 0.01f));
+    EXPECT(Near(list.item(0)->TextAlpha(Text::Value), 0.45f));
+    EXPECT(list.item(1)->TextAlpha(Text::Value) == 1.0f);
+    EXPECT(list.item(0)->TextAlpha(Text::Explanation) == 1.0f);
+
+    int pushes = 0, repeats = 0;
+    list.on_push = [&](bool repeat) { ++(repeat ? repeats : pushes); };
+    list.OnKeycode({paf::Keycode::Decide, true, false}, clock);
+    list.OnKeycode({paf::Keycode::Decide, true, true}, clock);
+    list.OnKeycode({paf::Keycode::Decide, false, false}, clock);
+    EXPECT(pushes == 1 && repeats == 1);
+
+    list.SetFocusItemAlpha(0.7f, 200.0f, clock);
+    list.SetOtherItemAlpha(0.25f, 200.0f, clock);
+    list.MoveOtherItems(100.0f, -50.0f, 200.0f, clock);
+    list.ShowLabels(false);
+    EXPECT(list.LabelAlpha() == 0.0f);
+    settle();
+    EXPECT(Near(list.ItemAlpha(1), 0.7f) && Near(list.ItemAlpha(0), 0.25f));
+    EXPECT((list.ItemPosition(1) == paf::Vec3{list.ItemPosition(1).x, 0.0f, 0.0f}));
+    EXPECT(list.ItemPosition(0).x == 100.0f && list.ItemPosition(2).z == -50.0f);
+    EXPECT(Near(list.ItemPosition(0).y, 175.0f, 0.01f));
+    list.ShowLabels(true);
+    list.UpdateForm(200.0f, clock);
+    settle();
+    EXPECT(list.ItemPosition(0).x == 0.0f && list.ItemPosition(2).z == 0.0f);
+    EXPECT(list.LabelAlpha() == 1.0f);
+}
+
+// Every event that Sound Settings names has a handler, and its values come from the
+// pages with the options.
+void TestSoundConfig(const std::filesystem::path& firmware) {
+    const auto rco = paf::Rco::Parse(ReadFile(firmware / "vsh/resource/sysconf_plugin.rco"));
+    EXPECT(rco.has_value());
+    if (!rco) return;
+    const auto* const page = rco->Find(paf::Rco::Page, "page_sound_config");
+    const auto* const list = rco->Find(paf::Rco::XmList, "xlist_sound_config");
+    EXPECT(page && list && page->children.size() == 1);
+    if (!page || !list) return;
+    const auto handled = [&](const paf::Rco::Node& node, std::size_t offset) {
+        const std::string name = rco->EventName(node, offset);
+        return std::ranges::any_of(sysconf::SoundConfigEvents(), [&](const auto& event) {
+            return name == "native:/" + std::string(event.name);
+        });
+    };
+    for (const std::size_t offset : {0x04, 0x0C, 0x1C}) EXPECT(handled(*page, offset));
+    for (const std::size_t offset : {0x38, 0x5C, 0x64, 0x74}) EXPECT(handled(*list, offset));
+    EXPECT(rco->EventName(*page, 0x1000).empty());
+
+    const auto text = [&](const char* item) {
+        const auto* const node = [&]() -> const paf::Rco::Node* {
+            for (const auto& each : rco->nodes()) {
+                if (each.name == item) return &each;
+            }
+            return nullptr;
+        }();
+        const auto value = node ? rco->TextOf(1, *node) : std::unexpected(std::string());
+        return value ? *value : std::u16string(u"?");
+    };
+    EXPECT(text("item_sound_config_operation_sound_off") == u"Off");
+    EXPECT(text("item_sound_config_operation_sound_on") == u"On");
+}
+
 std::expected<xmbml::Document, std::string> ParseXmbml(std::string_view text) {
     return xmbml::Document::Parse({reinterpret_cast<const std::uint8_t*>(text.data()), text.size()});
 }
@@ -536,6 +682,9 @@ void TestSettingList() {
     const auto rows = RetailSettings(0x84, false);
     EXPECT(rows.size() == 16);
     EXPECT(rows.front()->id == 0 && rows.front()->icon == 9 && rows.back()->id == 0x0E);
+    const auto sound = std::ranges::find(rows, 0x0C, &category_setting::Setting::id);
+    EXPECT(sound != rows.end() && (*sound)->plugin == 5 && (*sound)->argument == 9);
+    EXPECT(rows.front()->plugin == 7);
     EXPECT(RetailSettings(category_setting::kTargetJapan, false).size() == 17);
     EXPECT(RetailSettings(0x84, true).size() == 9);
 }
@@ -1134,7 +1283,9 @@ void TestFirmware(const std::filesystem::path& firmware) {
     if (table) {
         TestBar(*xmb, *menu, *table);
         TestList(*table);
+        TestSubmenuList(*table);
     }
+    TestSoundConfig(firmware);
     TestGim(*xmb);
     TestText(firmware);
     TestCategories(firmware);
@@ -1153,6 +1304,7 @@ int main(int argc, char** argv) {
         TestNavigationCurve();
         TestTimedCurves();
         TestKeyRepeat();
+        TestPlane();
         TestXmbml();
         TestPng();
         TestSelect();

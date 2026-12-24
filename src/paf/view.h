@@ -38,10 +38,18 @@ struct ViewCallbacks {
     void (*stop)(View*);   // before the view is destroyed
 };
 
+// What an event is about. Most events only use some of this.
+struct EventArgs {
+    PhWidget* widget = nullptr;
+    int index = -1;       // the row, for lists
+    int before = -1;      // the row that was focused before
+    bool repeat = false;  // from a button that is held down
+};
+
 // Connects the name of an event in the resource to code.
 struct ViewEvent {
     std::string_view name;  // without the leading native:/
-    void (*call)(View*);
+    void (*call)(View*, const EventArgs&);
 };
 
 struct ViewParam {
@@ -63,7 +71,12 @@ public:
     static View* Find(std::string_view name);
     // For plugins: loads a view through the shell's table. `loaded` is a plain
     // function so that nothing the plugin allocated outlives it.
-    static void Load(ViewParam param, void (*loaded)(View&));
+    static void Load(ViewParam param, void (*loaded)(View&), void (*failed)() = nullptr);
+    // For plugins: destroys a view before the next frame is drawn, so a view may
+    // ask this for itself.
+    static void Unload(std::string_view name);
+    // Sends a key to the focused widget, then a cancel to its page. Main thread.
+    static void DispatchKey(const KeyEvent& event, const FrameClock& clock);
 
     const std::string& name() const { return name_; }
     const Rco* resource() const { return resource_ ? &*resource_ : nullptr; }
@@ -75,6 +88,8 @@ public:
 
     // A string in the system language.
     std::expected<std::u16string, std::string> GetString(std::string_view name) const;
+    // The string that a node of the resource refers to. See Rco::TextOf.
+    std::expected<std::u16string, std::string> GetText(const Rco::Node& node) const;
 
     // Plays a sound from the resource. 0x35DE60. Main thread.
     void PlaySound(std::string_view name, float volume = 1.0f);
@@ -83,7 +98,8 @@ public:
     static void SetDefaultSound(DefaultSound which, std::string view, std::string name);
     static void PlayDefaultSound(DefaultSound which);
 
-    // Builds a page's widgets from the resource. False, with the reason logged,
+    // Builds a page's widgets from the resource, raises the events it names, and
+    // focuses its list if it is one of its own. False, with the reason logged,
     // if it has no such page. Opening an open page does nothing. Main thread.
     bool PageOpen(std::string_view name);
     void PageClose(std::string_view name);
@@ -115,6 +131,7 @@ private:
         std::vector<std::unique_ptr<PhWidget>> widgets;
     };
     std::vector<OpenPage> pages_;
+    void Raise(const std::string& event, const EventArgs& args = {});
     struct Playing {
         const Rco::Node* animation;
         std::size_t step;
@@ -140,7 +157,8 @@ public:
 
     // `loaded` runs on the main thread, and only if loading succeeds. A failed
     // view is logged and never becomes visible to View::Find.
-    void Load(ViewParam param, std::function<void(View&)> loaded = {});
+    void Load(ViewParam param, std::function<void(View&)> loaded = {},
+              std::function<void()> failed = {});
     void Unload(std::string_view name);
     void Update(const FrameClock& clock);  // advances every open widget
     void Draw(DrawContext& context) const;
@@ -154,6 +172,7 @@ private:
     JobQueue& jobs_;
     std::uint16_t language_;
     std::vector<std::unique_ptr<View>> views_;
+    std::vector<std::string> unloads_;  // waiting for the next update
 };
 
 }  // namespace paf

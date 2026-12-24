@@ -5,14 +5,24 @@
 #include "paf/log.h"
 #include "paf/sound.h"
 #include "paf/xm_bar.h"
+#include "paf/xm_list.h"
 #include "platform/path_resolver.h"
 
 #include <algorithm>
 #include <bit>
 #include <stdexcept>
+#include <utility>
 
 namespace paf {
 namespace {
+
+// Where nodes store the events they raise. vsh.elf: 0x35F82C and 0x35F280.
+namespace page_event {
+constexpr std::size_t Init = 0x04, Cancel = 0x0C, Activate = 0x1C;
+}
+namespace list_event {
+constexpr std::size_t Init = 0x38, CursorMove = 0x5C, ScrollIn = 0x64, Push = 0x74;
+}
 
 ViewTable* g_views = nullptr;  // the firmware keeps this at 0x73191C
 
@@ -47,6 +57,7 @@ bool View::PageOpen(std::string_view name) {
         return false;
     }
     OpenPage open{std::string(name), {}};
+    std::vector<std::pair<PhWidget*, std::string>> inits;
     try {
         // vsh.elf: PafBuildRcoWidget 0x35F82C.
         for (const std::uint32_t child : page->children) {
@@ -55,6 +66,28 @@ bool View::PageOpen(std::string_view name) {
                 auto bar = std::make_unique<PhXmBar>(*resource_, node, LayoutTable::Current());
                 bar->on_scroll = [] { PlayDefaultSound(DefaultSound::CategoryMove); };
                 open.widgets.push_back(std::move(bar));
+            } else if (node.type == Rco::XmList) {
+                auto list = std::make_unique<PhXmList>(node.name, LayoutTable::Current());
+                PhXmList* const widget = list.get();
+                list->SetPosition(
+                    WidgetAttributes::Read(node).position.Resolve(LayoutTable::Current()));
+                list->on_scroll = [] { PlayDefaultSound(DefaultSound::CategoryMove); };
+                list->on_create_item =
+                    [this, widget, event = resource_->EventName(node, list_event::ScrollIn)](
+                        PhXmItem&, int index) { Raise(event, {.widget = widget, .index = index}); };
+                list->on_focus_change =
+                    [this, widget, event = resource_->EventName(node, list_event::CursorMove)](
+                        int now, int before) {
+                        Raise(event, {.widget = widget, .index = now, .before = before});
+                    };
+                list->on_push =
+                    [this, widget, event = resource_->EventName(node, list_event::Push)](
+                        bool repeat) {
+                        Raise(event,
+                              {.widget = widget, .index = widget->current(), .repeat = repeat});
+                    };
+                inits.emplace_back(widget, resource_->EventName(node, list_event::Init));
+                open.widgets.push_back(std::move(list));
             } else {
                 Log("view {}: widget {} has unsupported type {:#x}", name_, node.name, node.type);
             }
@@ -64,7 +97,46 @@ bool View::PageOpen(std::string_view name) {
         return false;
     }
     pages_.push_back(std::move(open));
+    Raise(resource_->EventName(*page, page_event::Init));
+    for (const auto& [widget, event] : inits) Raise(event, {.widget = widget});
+    if (!inits.empty()) inits.front().first->SetFocus();
+    Raise(resource_->EventName(*page, page_event::Activate));
     return true;
+}
+
+void View::Raise(const std::string& event, const EventArgs& args) {
+    constexpr std::string_view kNative = "native:/";
+    if (event.empty() || events_.empty()) return;
+    const auto found = std::ranges::find_if(events_, [&](const ViewEvent& known) {
+        return event.starts_with(kNative) && event.substr(kNative.size()) == known.name;
+    });
+    if (found == events_.end()) {
+        Log("view {}: nothing handles event {}", name_, event);
+        return;
+    }
+    found->call(this, args);
+}
+
+void View::DispatchKey(const KeyEvent& event, const FrameClock& clock) {
+    PhWidget* const focused = PhWidget::Focused();
+    if (!focused || !g_views) return;
+    View* owner = nullptr;
+    std::string cancel;
+    for (const auto& view : g_views->views_) {
+        for (const OpenPage& page : view->pages_) {
+            if (std::ranges::find(page.widgets, focused, &std::unique_ptr<PhWidget>::get) ==
+                page.widgets.end()) {
+                continue;
+            }
+            const Rco::Node* const node = view->resource_->Find(Rco::Page, page.name);
+            owner = view.get();
+            if (node) cancel = view->resource_->EventName(*node, page_event::Cancel);
+        }
+    }
+    focused->OnKeycode(event, clock);
+    if (owner && event.pressed && event.code == Keycode::Cancel) {
+        owner->Raise(cancel, {.widget = focused, .repeat = event.repeat});
+    }
 }
 
 std::expected<gfx::Image, std::string> View::GetTexture(std::string_view name) const {
@@ -132,16 +204,7 @@ void View::Advance(float ms) {
             if (step.type == Rco::AnimationDelay && step.data.size() >= 4) {
                 playing_[i].wait_ms += std::bit_cast<float>(step.U32(0));
             } else if (step.type == Rco::AnimationEvent) {
-                constexpr std::string_view kNative = "native:/";
-                const std::string name = resource_->EventName(step);
-                const auto found = std::ranges::find_if(events_, [&](const ViewEvent& event) {
-                    return name.starts_with(kNative) && name.substr(kNative.size()) == event.name;
-                });
-                if (found != events_.end()) {
-                    found->call(this);
-                } else {
-                    Log("view {}: nothing handles event {}", name_, name);
-                }
+                Raise(resource_->EventName(step));
             }
         }
     }
@@ -158,8 +221,17 @@ std::expected<std::u16string, std::string> View::GetString(std::string_view name
     return text;
 }
 
-void View::Load(ViewParam param, void (*loaded)(View&)) {
-    if (g_views) g_views->Load(std::move(param), loaded);
+std::expected<std::u16string, std::string> View::GetText(const Rco::Node& node) const {
+    if (!resource_) return std::unexpected(std::format("{} has no resource", name_));
+    return resource_->TextOf(language_, node);
+}
+
+void View::Load(ViewParam param, void (*loaded)(View&), void (*failed)()) {
+    if (g_views) g_views->Load(std::move(param), loaded, failed);
+}
+
+void View::Unload(std::string_view name) {
+    if (g_views) g_views->unloads_.emplace_back(name);
 }
 
 PhWidget* View::FindWidget(std::string_view name) const {
@@ -224,11 +296,15 @@ std::unique_ptr<View> ViewTable::Create(const ViewParam& param) const {
     return view;
 }
 
-void ViewTable::Load(ViewParam param, std::function<void(View&)> loaded) {
+void ViewTable::Load(ViewParam param, std::function<void(View&)> loaded,
+                     std::function<void()> failed) {
     auto created = std::make_shared<std::unique_ptr<View>>();
     jobs_.Start([this, created, param = std::move(param)] { *created = Create(param); },
-                [this, created, loaded = std::move(loaded)] {
-                    if (!*created) return;
+                [this, created, loaded = std::move(loaded), failed = std::move(failed)] {
+                    if (!*created) {
+                        if (failed) failed();
+                        return;
+                    }
                     View& view = *views_.emplace_back(std::move(*created));
                     if (view.callbacks_.start) view.callbacks_.start(&view);
                     if (loaded) loaded(view);
@@ -236,10 +312,14 @@ void ViewTable::Load(ViewParam param, std::function<void(View&)> loaded) {
 }
 
 void ViewTable::Update(const FrameClock& clock) {
+    for (const std::string& name : std::exchange(unloads_, {})) Unload(name);
     for (const auto& view : views_) {
         view->Advance(clock.GetFrameTime() * 1000.0f);
         for (const auto& page : view->pages_) {
-            for (const auto& widget : page.widgets) widget->Update(clock);
+            for (const auto& widget : page.widgets) {
+                widget->UpdateTimers(clock);
+                widget->Update(clock);
+            }
         }
     }
 }

@@ -9,13 +9,19 @@
 namespace paf {
 namespace {
 
-// Layout ids for the title and the description. 0x3FD29C.
-constexpr std::uint32_t kTextSize[] = {0x12, 0x17};
+// Layout ids for the texts, by number: 0x3FD29C, then 0x3FADEC for the value and
+// sysconf_plugin's 0xA7E30 for the explanation.
+constexpr std::uint32_t kTextSize[] = {0x12, 0x17, 0x16, 0x16};
 constexpr std::uint32_t kTitleY = 0x59;
 constexpr std::uint32_t kDescriptionY = 0x4F;  // downwards
 constexpr std::uint32_t kTitleWidth = 0x2D;
-constexpr std::uint16_t kAnchor[] = {anchor::Left | anchor::Middle, anchor::Left | anchor::Top};
-constexpr float kLineSpacing[] = {1.0f, 3.0f};
+constexpr std::uint16_t kAnchor[] = {anchor::Left | anchor::Middle, anchor::Left | anchor::Top,
+                                     anchor::Left | anchor::Middle, anchor::Left | anchor::Top};
+constexpr float kLineSpacing[] = {1.0f, 3.0f, 1.0f, 3.0f};
+// Rows of type 2.
+constexpr std::uint32_t kValueRowTitleX = 0x1A;
+constexpr std::uint32_t kValueX = 0x5B;
+constexpr std::uint32_t kExplanationWidth = 0x3E;
 
 // 0x400DA8.
 constexpr float kUnfocusedScale = 0.42f;
@@ -78,18 +84,29 @@ const std::vector<PhXmItem::Line>& DrawRowText(PhXmItem::Text which, std::u16str
 
 }  // namespace
 
-PhXmItem::PhXmItem(const LayoutTable& table)
-    : title_width_(table.Grid(kTitleWidth)),
-      text_y_{table.Grid(kTitleY), -table.Grid(kDescriptionY)},
-      text_size_{table.Grid(kTextSize[0]), table.Grid(kTextSize[1])} {
+PhXmItem::PhXmItem(const LayoutTable& table, int type)
+    : text_y_{table.Grid(kTitleY), -table.Grid(kDescriptionY), 0.0f, -table.Grid(kDescriptionY)},
+      // Titles stay on one line; the layout gives the description the title's width.
+      text_width_{0.0f, table.Grid(kTitleWidth), 0.0f, table.Grid(kExplanationWidth)} {
+    for (std::size_t i = 0; i < kTexts; ++i) text_size_[i] = table.Grid(kTextSize[i]);
+    if (type == 2) {
+        const float x = table.Grid(kValueRowTitleX);
+        text_x_ = {x, x, table.Grid(kValueX), x};
+    }
     now_ = Target();
 }
 
 void PhXmItem::SetText(Text which, std::u16string_view text) {
     const int i = static_cast<int>(which);
-    // Titles stay on one line; the layout gives both the title's width.
-    lines_[i] = DrawRowText(which, text, text_size_[i],
-                         which == Text::Description ? title_width_ : 0.0f);
+    lines_[i] = DrawRowText(which, text, text_size_[i], text_width_[i]);
+}
+
+float PhXmItem::TextWidth(Text which) const {
+    float width = 0.0f;
+    for (const Line& line : lines_[static_cast<int>(which)]) {
+        width = std::max(width, line.centre.x + line.size.x / 2);
+    }
+    return width;
 }
 
 void PhXmItem::SetUnfocusedAlpha(Text which, float alpha) {
@@ -98,9 +115,14 @@ void PhXmItem::SetUnfocusedAlpha(Text which, float alpha) {
 }
 
 PhXmItem::State PhXmItem::Target() const {
-    if (focused_) return {1.0f, {1.0f, 1.0f}};
-    return {kUnfocusedScale,
-            {kUnfocusedTextAlpha * unfocused_alpha_[0], kUnfocusedTextAlpha * unfocused_alpha_[1]}};
+    State state{1.0f, {1.0f, 1.0f, 1.0f, 1.0f}};
+    if (focused_) return state;
+    state.scale = kUnfocusedScale;
+    for (const Text which : {Text::Title, Text::Description, Text::Value}) {
+        const auto i = static_cast<std::size_t>(which);
+        state.text[i] = kUnfocusedTextAlpha * unfocused_alpha_[i];
+    }
+    return state;
 }
 
 void PhXmItem::SetFocused(bool focused, float duration_ms, const FrameClock& clock) {
@@ -140,8 +162,10 @@ void PhXmItem::Update(const FrameClock& clock) {
             now_ = to;
             timer_.reset();
         } else {
-            now_ = {Mix(from_.scale, to.scale, t),
-                    {Mix(from_.text[0], to.text[0], t), Mix(from_.text[1], to.text[1], t)}};
+            now_.scale = Mix(from_.scale, to.scale, t);
+            for (std::size_t i = 0; i < kTexts; ++i) {
+                now_.text[i] = Mix(from_.text[i], to.text[i], t);
+            }
         }
     }
     if (glow_timer_) glow_ = glow_timer_->Step(clock) * kGlowRange + kGlowDimmest;
@@ -154,7 +178,7 @@ void PhXmItem::Update(const FrameClock& clock) {
     }
 }
 
-void PhXmItem::Draw(DrawContext& context, const Vec3& at, float alpha) const {
+void PhXmItem::Draw(DrawContext& context, const Vec3& at, float alpha, float label_alpha) const {
     // Stored as a byte when set (0x36EE64) and again when drawn (0x36DF30).
     const float icon_alpha = ToByteAndBack(ToByteAndBack(icon_alpha_) * alpha);
     if (icon_alpha > 0.0f) {
@@ -165,11 +189,12 @@ void PhXmItem::Draw(DrawContext& context, const Vec3& at, float alpha) const {
         }
     }
     for (std::size_t i = 0; i < lines_.size(); ++i) {
-        const float text_alpha = ToByteAndBack(ToByteAndBack(now_.text[i]) * alpha);
+        const float shown = i == static_cast<std::size_t>(Text::Explanation) ? 1.0f : label_alpha;
+        const float text_alpha = ToByteAndBack(ToByteAndBack(now_.text[i]) * alpha * shown);
         if (text_alpha < kMinTextAlpha) continue;
         for (const Line& line : lines_[i]) {
-            const Vec3 centre{at.x + text_x_ + line.centre.x, at.y + text_y_[i] + line.centre.y,
-                              0.0f};
+            const Vec3 centre{at.x + text_x_[i] + line.centre.x, at.y + text_y_[i] + line.centre.y,
+                              at.z};
             // 0x395B68.
             if (const float glow = glow_ * text_alpha; line.glow && glow >= kMinTextAlpha) {
                 const Vec3 size{line.size.x + kGlowMargin, line.size.y + kGlowMargin, 0.0f};
@@ -183,7 +208,8 @@ void PhXmItem::Draw(DrawContext& context, const Vec3& at, float alpha) const {
 }
 
 void PhXmList::SetItemType(int type) {
-    const std::uint32_t i = type == 1 ? 1 : 0;
+    type_ = type == 1 || type == 2 ? type : 0;
+    const auto i = static_cast<std::uint32_t>(type_);
     pitch_ = table_->Grid(0x67 + i);
     gap_above_ = table_->Grid(0x73 + i);
     gap_below_ = table_->Grid(0x7F + i);
@@ -199,7 +225,7 @@ float PhXmList::RestingY(int index) const {
 
 PhXmItem& PhXmList::Create(int index, const FrameClock& clock) {
     items_.erase(index);
-    PhXmItem& item = items_.try_emplace(index, *table_).first->second;
+    PhXmItem& item = items_.try_emplace(index, *table_, type_).first->second;
     if (on_create_item) on_create_item(item, index);
     item.SetFocused(false, 0.0f, clock);
     item.position.Set({0.0f, RestingY(index), 0.0f});
@@ -318,6 +344,9 @@ void PhXmList::OnKeycode(const KeyEvent& event, const FrameClock& clock) {
             repeats_ = 0;
             if (keys) keys->Set(KeyRepeat::kDefaultDelayMs, KeyRepeat::kDefaultIntervalMs);
         }
+        if (event.pressed && event.code == Keycode::Decide && count_ > 0 && on_push) {
+            on_push(event.repeat);
+        }
         return;
     }
     const bool down = event.code == Keycode::Down;
@@ -357,26 +386,35 @@ void PhXmList::FocusOut() {
     if (const auto now = items_.find(current_); now != items_.end()) now->second.BlinkEnd();
 }
 
-void PhXmList::SetShown(bool shown, float duration_ms, const FrameClock& clock) {
-    alpha_target_ = shown ? 1.0f : 0.0f;
-    if (duration_ms <= 0.0f) {
-        alpha_ = alpha_target_;
-        alpha_timer_.reset();
-        return;
+void PhXmList::SetShown(bool shown, float duration_ms, const FrameClock& clock, Curve curve) {
+    alpha_.MoveTo(shown ? 1.0f : 0.0f, duration_ms, clock, curve);
+}
+
+void PhXmList::SetFocusItemAlpha(float alpha, float duration_ms, const FrameClock& clock) {
+    focus_item_alpha_.MoveTo(alpha, duration_ms, clock);
+}
+
+void PhXmList::SetOtherItemAlpha(float alpha, float duration_ms, const FrameClock& clock) {
+    other_item_alpha_.MoveTo(alpha, duration_ms, clock);
+}
+
+void PhXmList::SetLabelAlpha(float alpha, float duration_ms, const FrameClock& clock) {
+    label_alpha_.MoveTo(alpha, duration_ms, clock);
+}
+
+void PhXmList::MoveOtherItems(float x, float z, float duration_ms, const FrameClock& clock) {
+    for (auto& [index, item] : items_) {
+        if (index != current_) item.position.MoveTo({x, RestingY(index), z}, duration_ms, clock);
     }
-    alpha_from_ = alpha_;
-    alpha_timer_.emplace(clock, duration_ms, 0.0f, Curve::Damp);
 }
 
 void PhXmList::Update(const FrameClock& clock) {
     origin_.Update(clock);
     for (auto& [index, item] : items_) item.Update(clock);
-    if (!alpha_timer_) return;
-    alpha_ = Mix(alpha_from_, alpha_target_, alpha_timer_->Step(clock));
-    if (alpha_timer_->state() == PhTimer::State::Done) {
-        alpha_ = alpha_target_;
-        alpha_timer_.reset();
+    for (AnimatedValue* value : {&alpha_, &focus_item_alpha_, &other_item_alpha_, &label_alpha_}) {
+        value->Update(clock);
     }
+    UpdateChildren(clock);
 }
 
 const PhXmItem* PhXmList::item(int index) const {
@@ -384,18 +422,29 @@ const PhXmItem* PhXmList::item(int index) const {
     return found == items_.end() ? nullptr : &found->second;
 }
 
-Vec3 PhXmList::ItemPosition(int index) const {
+PhXmItem* PhXmList::item(int index) {
     const auto found = items_.find(index);
-    const float y = found == items_.end() ? RestingY(index) : found->second.position.value().y;
-    return {0.0f, origin_.value().y + y, 0.0f};
+    return found == items_.end() ? nullptr : &found->second;
 }
 
-void PhXmList::Draw(DrawContext& context, const Vec3& at) const {
-    if (alpha_ <= 0.0f) return;
-    for (const auto& [index, item] : items_) {
-        const Vec3 offset = ItemPosition(index);
-        item.Draw(context, {at.x + offset.x, at.y + offset.y, 0.0f}, alpha_);
+Vec3 PhXmList::ItemPosition(int index) const {
+    const auto found = items_.find(index);
+    Vec3 at = found == items_.end() ? Vec3{0.0f, RestingY(index), 0.0f}
+                                    : found->second.position.value();
+    at.y += origin_.value().y;
+    return at;
+}
+
+void PhXmList::DrawAt(DrawContext& context, const Vec3& at) const {
+    const Vec3 from{at.x + position().x, at.y + position().y, at.z + position().z};
+    if (alpha() > 0.0f) {
+        for (const auto& [index, item] : items_) {
+            const Vec3 offset = ItemPosition(index);
+            item.Draw(context, {from.x + offset.x, from.y + offset.y, from.z + offset.z},
+                      alpha() * ItemAlpha(index), LabelAlpha());
+        }
     }
+    for (const auto& child : children_) child->DrawAt(context, from);
 }
 
 }  // namespace paf

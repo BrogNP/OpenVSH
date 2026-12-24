@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace paf {
@@ -18,10 +19,13 @@ namespace paf {
 // targets 0x400DA8.
 class PAF_API PhXmItem {
 public:
-    // The firmware numbers these 4 and 5.
-    enum class Text { Title, Description };
+    // The firmware numbers the first three 4, 5 and 6. The last is a widget of its
+    // own there, which sysconf_plugin adds to the focused row.
+    enum class Text { Title, Description, Value, Explanation };
+    static constexpr std::size_t kTexts = 4;
 
-    explicit PhXmItem(const LayoutTable& table);
+    // `type` is that of the list. 2, for rows with a value, is laid out by 0x3FADEC.
+    explicit PhXmItem(const LayoutTable& table, int type = 0);
     PhXmItem(const PhXmItem&) = delete;
     PhXmItem& operator=(const PhXmItem&) = delete;
 
@@ -29,10 +33,12 @@ public:
     void SetIcon(gfx::TextureId texture) { texture_ = texture; }
     void SetIcon(std::unique_ptr<CustomDraw> icon) { custom_ = std::move(icon); }
     void SetIconSize(const Vec3& size) { icon_size_ = size; }  // style 0x64, when focused
-    void SetTextX(float x) { text_x_ = x; }                    // style 0x69
+    void SetTextX(float x) { text_x_[0] = text_x_[1] = x; }    // style 0x69
     // Logs and shows nothing if the text cannot be drawn.
     void SetText(Text which, std::u16string_view text);
-    void SetTitleWidth(float width) { title_width_ = width; }
+    void SetTitleWidth(float width) { text_width_[1] = width; }
+    // How far a text reaches to the right of where it starts.
+    float TextWidth(Text which) const;
     // Opacity while unfocused, on top of the list's own: styles 0x54 and 0x58.
     void SetUnfocusedAlpha(Text which, float alpha);
     // Fades the icon in. Style 0x1000021.
@@ -45,7 +51,8 @@ public:
     void BlinkStart(const FrameClock& clock);
     void BlinkEnd();
     void Update(const FrameClock& clock);
-    void Draw(DrawContext& context, const Vec3& at, float alpha) const;
+    // `label_alpha` applies to all texts but the explanation.
+    void Draw(DrawContext& context, const Vec3& at, float alpha, float label_alpha) const;
 
     AnimatedPosition position;  // relative to the list's rows
 
@@ -69,19 +76,19 @@ public:
 private:
     struct State {
         float scale;
-        std::array<float, 2> text;  // opacity
+        std::array<float, kTexts> text;  // opacity
     };
     State Target() const;
 
     std::optional<gfx::TextureId> texture_;
     std::unique_ptr<CustomDraw> custom_;
     Vec3 icon_size_;
-    float text_x_ = 0.0f;
-    float title_width_;
-    std::array<float, 2> text_y_;
-    std::array<float, 2> text_size_;
-    std::array<float, 2> unfocused_alpha_{1.0f, 1.0f};
-    std::array<std::vector<Line>, 2> lines_;
+    std::array<float, kTexts> text_x_{};
+    std::array<float, kTexts> text_y_;
+    std::array<float, kTexts> text_size_;
+    std::array<float, kTexts> text_width_{};  // to wrap at, or 0
+    std::array<float, kTexts> unfocused_alpha_{1.0f, 1.0f, 1.0f, 1.0f};
+    std::array<std::vector<Line>, kTexts> lines_;
 
     bool focused_ = false;
     State now_{};
@@ -93,16 +100,21 @@ private:
     std::optional<PhTimer> glow_timer_;  // 0x100000E
 };
 
-// The rows of one category. Only rows near the focused one have a widget, so
+// The rows of one category, or of a submenu. Only rows near the focused one have a widget, so
 // the owner fills each row in when asked. vsh.elf: constructor 0x3B6B64,
 // OnKeycode 0x3B6E7C.
-class PAF_API PhXmList {
+class PAF_API PhXmList : public PhWidget {
 public:
-    explicit PhXmList(const LayoutTable& table) : table_(&table) { SetItemType(0); }
+    explicit PhXmList(const LayoutTable& table) : PhXmList(std::string(), table) {}
+    PhXmList(std::string name, const LayoutTable& table)
+        : PhWidget(std::move(name)), table_(&table) {
+        SetItemType(0);
+    }
     PhXmList(const PhXmList&) = delete;
     PhXmList& operator=(const PhXmList&) = delete;
 
-    // Chooses the row spacing: 1 for the rows of a category. 0x3B2E04.
+    // Chooses the layout: 1 for the rows of a category, 2 for those of a submenu.
+    // 0x3B2E04.
     void SetItemType(int type);
 
     // onCreateItem (0x80004): fill in the row with this index.
@@ -110,6 +122,8 @@ public:
     // Up or Down is about to move the focus (0x80008); it has moved (0x80003).
     std::function<void()> on_scroll;
     std::function<void(int now, int before)> on_focus_change;
+    // The focused row was chosen, or its button is still held.
+    std::function<void(bool repeat)> on_push;
 
     // Replaces every row at once. 0x3B0FE4 followed by 0x3B0EEC.
     void SetItemNum(int count, int current, const FrameClock& clock);
@@ -120,7 +134,7 @@ public:
     bool ScrollPrevious(float duration_ms, const FrameClock& clock);
     bool ScrollNext(float duration_ms, const FrameClock& clock);
 
-    void OnKeycode(const KeyEvent& event, const FrameClock& clock);
+    void OnKeycode(const KeyEvent& event, const FrameClock& clock) override;
 
     // The title of the focused row only glows while the list has the focus.
     // 0x3B0D90 and 0x3B4484.
@@ -128,15 +142,32 @@ public:
     void FocusOut();
 
     // 0x3AF218. A duration of 0 applies at once.
-    void SetShown(bool shown, float duration_ms, const FrameClock& clock);
+    void SetShown(bool shown, float duration_ms, const FrameClock& clock,
+                  Curve curve = Curve::Damp);
 
-    void Update(const FrameClock& clock);
-    void Draw(DrawContext& context, const Vec3& at) const;
+    // The opacity of the focused row, and of the others: 0x51 and 0x52, 0x3B069C.
+    void SetFocusItemAlpha(float alpha, float duration_ms, const FrameClock& clock);
+    void SetOtherItemAlpha(float alpha, float duration_ms, const FrameClock& clock);
+    // The opacity of the rows' texts. 0x3B07A8.
+    void SetLabelAlpha(float alpha, float duration_ms, const FrameClock& clock);
+    // Takes the texts away at once, or brings them back. 0x3BA550 and 0x3BA51C.
+    void ShowLabels(bool shown) { labels_shown_ = shown; }
+    // Moves every row but the focused one from its resting place, and back.
+    void MoveOtherItems(float x, float z, float duration_ms, const FrameClock& clock);
+    void UpdateForm(float duration_ms, const FrameClock& clock) { Place(duration_ms, clock); }
+
+    void Update(const FrameClock& clock) override;
+    void DrawAt(DrawContext& context, const Vec3& at) const override;
 
     int count() const { return count_; }
     int current() const { return current_; }  // 0 when empty
-    float alpha() const { return alpha_; }
+    float alpha() const { return alpha_.value(); }
+    float ItemAlpha(int index) const {
+        return index == current_ ? focus_item_alpha_.value() : other_item_alpha_.value();
+    }
+    float LabelAlpha() const { return labels_shown_ ? label_alpha_.value() : 0.0f; }
     const PhXmItem* item(int index) const;  // null if the row has no widget
+    PhXmItem* item(int index);
     Vec3 ItemPosition(int index) const;     // relative to the list
 
 private:
@@ -149,6 +180,7 @@ private:
     const LayoutTable* table_;
     float pitch_ = 0.0f, gap_above_ = 0.0f, gap_below_ = 0.0f;
     int rows_above_ = 0, rows_below_ = 0;
+    int type_ = 0;
 
     bool has_focus_ = false;  // 0x3A1
     int count_ = 0;
@@ -157,10 +189,11 @@ private:
     AnimatedPosition origin_;  // "xlist_orig", which slides under a fixed focus point
     int repeats_ = 0;          // 0x2C4
 
-    float alpha_ = 1.0f;
-    float alpha_from_ = 1.0f;
-    float alpha_target_ = 1.0f;
-    std::optional<PhTimer> alpha_timer_;
+    AnimatedValue alpha_{1.0f};
+    AnimatedValue focus_item_alpha_{1.0f};
+    AnimatedValue other_item_alpha_{1.0f};
+    AnimatedValue label_alpha_{1.0f};
+    bool labels_shown_ = true;
 };
 
 }  // namespace paf

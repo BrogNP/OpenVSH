@@ -29,7 +29,7 @@ Options for development:
 |---|---|
 | `--skip-boot` | Goes straight to the XMB |
 | `--time 2026-08-02T23:00` | Sets the clock |
-| `--keys RR.D` | Presses left (`L`), right (`R`), up (`U`) or down (`D`) by itself; a dot waits |
+| `--keys RR.D` | Presses left (`L`), right (`R`), up (`U`), down (`D`), cross (`X`) or circle (`O`) by itself; a dot waits |
 | `--frames 300` | Quits after that many frames |
 | `--record-sound <file>` | Writes what is played as raw 32-bit floats at 48 kHz |
 | `--show-layout` | Draws a box where each category icon belongs |

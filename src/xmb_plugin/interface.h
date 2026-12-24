@@ -1,0 +1,44 @@
+#pragma once
+
+#include "paf/view.h"
+
+namespace xmb {
+
+// The parts of the XMB's state in use so far. See docs/research/settings.md.
+inline constexpr unsigned kDepth = 0x0F;  // how many submenus deep
+inline constexpr unsigned kShown = 0x40;
+
+// Interface 'XMB2' of the xmb_plugin view.
+inline constexpr int kInterface = 0x584D4232;
+enum Command {
+    kReturn = 2,  // from every submenu to the bar
+    kShow = 0x10,
+    kShowAfterRestart = 0x11,
+    kReportFocus = 0x12,
+};
+struct Interface {
+    void (*command)(int command);
+    unsigned (*state)();                                // +0x10
+    void (*set_state)(unsigned value, unsigned mask);  // +0x1C, 0x2838
+};
+
+// The plugins that 'XMM0' can load, by the firmware's numbers.
+enum Module { kSysconf = 5, kNetconf = 6, kSoftwareUpdate = 7, kEdy = 8 };
+
+// Interface 'XMM0' (table 0x1A950).
+inline constexpr int kModuleInterface = 0x584D4D30;
+using ModuleLoaded = void (*)(bool ok, const void* argument);
+struct ModuleInterface {
+    bool (*is_loaded)(int module);                                               // +8
+    void (*load)(int module, ModuleLoaded loaded, const void* argument);  // +0x10
+    void (*unload)(int module);                                                  // +0x14
+};
+
+// For other plugins. Null if xmb_plugin is not loaded.
+template <typename T>
+const T* Get(int interface) {
+    const paf::View* const view = paf::View::Find("xmb_plugin");
+    return view ? static_cast<const T*>(view->GetInterface(interface)) : nullptr;
+}
+
+}  // namespace xmb

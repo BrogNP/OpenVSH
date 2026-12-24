@@ -150,6 +150,10 @@ openvsh_add_sprx(explore_plugin
 openvsh_add_sprx(category_setting_plugin
     src/category_setting_plugin/category_setting_plugin.cpp
     src/category_setting_plugin/setting_list.cpp)
+openvsh_add_sprx(sysconf_plugin
+    src/sysconf_plugin/setting_page.cpp
+    src/sysconf_plugin/sound_config.cpp
+    src/sysconf_plugin/sysconf_plugin.cpp)
 openvsh_add_sprx(custom_render_plugin
     src/custom_render_plugin/custom_render_plugin.cpp
     src/custom_render_plugin/firmware_files.cpp

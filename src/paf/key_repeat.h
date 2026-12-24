@@ -9,7 +9,7 @@
 namespace paf {
 
 // PAF keycodes, from the table at 0x6FD63C. Circle maps to Decide and Cross to
-// Cancel there; InputDevice_SetKeyAssign swaps them by system setting.
+// Cancel there; KeyRepeat::SetKeyAssign swaps them.
 enum class Keycode : std::uint32_t {
     Up = 0x01, Down = 0x02, Left = 0x03, Right = 0x04,
     Decide = 0x1B, Cancel = 0x1C, ContextMenu = 0x1D, Square = 0x1E,
@@ -39,6 +39,15 @@ public:
     static KeyRepeat* Current();
     static void SetCurrent(KeyRepeat* keys);
 
+    // Which button decides. The other one cancels. vsh.elf:
+    // InputDevice_SetKeyAssign 0x426298.
+    enum class KeyAssign { CircleDecides, CrossDecides };
+    void SetKeyAssign(KeyAssign assign) { assign_ = assign; }
+
+    // While locked, buttons are not read. Locks add up. 0x427010 and 0x426FBC.
+    void Lock() { ++locks_; }
+    void Unlock() { if (locks_ > 0) --locks_; }
+
     static constexpr float kDefaultDelayMs = 296.0f;
     static constexpr float kDefaultIntervalMs = 46.0f;
 
@@ -53,6 +62,10 @@ public:
     }
 
 private:
+    std::vector<KeyEvent> Read(std::uint32_t buttons, float frame_ms);
+
+    KeyAssign assign_ = KeyAssign::CircleDecides;
+    int locks_ = 0;
     std::uint32_t held_ = 0;
     std::array<float, 16> timers_{};
     float delay_ = kDefaultDelayMs;

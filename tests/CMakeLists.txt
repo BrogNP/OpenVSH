@@ -12,6 +12,8 @@ add_executable(vsh_tests tests.cpp
     ../src/paf_ext/ac3.cpp
     ../src/raf/player.cpp
     ../src/raf/scene.cpp
+    ../src/sysconf_plugin/setting_page.cpp
+    ../src/sysconf_plugin/sound_config.cpp
     ../src/xmbml/xmbml.cpp)
 target_link_libraries(vsh_tests PRIVATE vsh_core)
 target_include_directories(vsh_tests PRIVATE ${zlib_SOURCE_DIR} ${zlib_BINARY_DIR})

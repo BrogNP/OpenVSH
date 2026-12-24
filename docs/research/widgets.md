@@ -21,6 +21,29 @@ Every widget node starts with these 0x58 bytes (`0x35F280`). All 5,485 widget no
 
 The anchor shifts the widget by half its size: bits 1 and 2 to + and − x, `0x20` and `0x10` to + and − y, `0x200` and `0x100` to + and − z.
 
+## Pages
+
+`PageOpen` (`0x364CE8`) takes a priority. All open pages of all views are in one list (`0x3577E4`), and a **lower** number lies on top. Pages with the same number go by their place in the resource. −1 takes the view's own number, from `+0x68` of its parameters (`0x365DCC`), which is 100 unless the loader sets it.
+
+| Priority | Pages |
+|---|---|
+| 100 | `system_plugin`, `custom_render_plugin` and `msgdialog_plugin` by default |
+| `0x62` | `software_update_plugin` |
+| `0x32` | `xmb_plugin` and `netconf_plugin`, so the category bar |
+| `0x31` | `sysconf_plugin`, so the settings and their side panel |
+| `0x17` | `page_xmb_indicator` |
+| `0x14` | `page_busy` |
+| 10 | `page_coldboot` |
+| 7 | `impose_plugin` |
+
+## Planes and texts
+
+A plane (`0x802`) has a reference to its image at `0x58`: kind `0x402`, then where the texture's node is in the file. The number at `0x60` cuts the image in three across (1), or across and down (3). `PhSPrimDiv` (`0x36FF38`) then keeps the outer parts at a third of the image, times style `0x23`, and stretches the middle. Images fainter than 0.03 are not drawn (`0x36F2B8`).
+
+A text (`0x80D`) has a reference to its words at `0x58`, its shadow's colour at `0xAC` and the layout id of its size at `0xDC`. The size written beside it does not count (`0x38E750`).
+
+An animation's step `0x906` fades a widget: a reference to it, the time, the curve and the opacity.
+
 ## Layout ids
 
 `0x33FC30` resolves each component as

@@ -13,7 +13,7 @@ inline constexpr int kMsgDialogCallbacks = 2;
 inline constexpr int kImposeCallbacks = 3;
 
 // Interface 1 of the system_plugin view (table 0x4DD78), with the entries at 8
-// (0x394), 0xC (0x3C0) and 0x20 (0x852C).
+// (0x394), 0xC (0x3C0), 0x20 (0x852C) and 0x50 (0x3824).
 inline constexpr int kSystemInterface = 1;
 using Colour = std::array<float, 4>;
 struct SystemInterface {
@@ -22,6 +22,8 @@ struct SystemInterface {
     void (*set_colour)(const Colour& colour);
     // Fades the background in or out.
     void (*show_background)(float ms, bool show);
+    // Fades in or out the clock with hands at the top right.
+    void (*show_clock)(bool show);
 };
 
 // Null if it is not loaded.

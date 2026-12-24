@@ -174,10 +174,14 @@ int Run(const Options& options, const std::filesystem::path& program_folder) {
     const auto window = platform::Window::Create("OpenVSH", {1920, 1080});
     gfx::Renderer renderer(*window);
 
-    paf::SetTextureFactory([](const gfx::Image& image) {
-        return gfx::Renderer::Current()->CreateTexture(image.width, image.height, image.levels,
-                                                       image.pixels);
-    });
+    paf::SetTextureFactory(
+        {.create = [](const gfx::Image& image) {
+             return gfx::Renderer::Current()->CreateTexture(image.width, image.height,
+                                                            image.levels, image.pixels);
+         },
+         .release = [](gfx::TextureId texture) {
+             gfx::Renderer::Current()->ReleaseTexture(texture);
+         }});
 
     paf::FrameClock clock;
     paf::FrameClock::SetCurrent(&clock);

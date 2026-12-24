@@ -200,8 +200,10 @@ TextImage PhFont::DrawAt(std::u16string_view text, float size, std::uint16_t ali
         }
     }
     // 0x38DAD0 and 0x39575C.
-    const float left =
-        (alignment & 0x0F) == anchor::Left ? 0.0f : -std::round(static_cast<float>(width) * 0.5f);
+    const int side = alignment & 0x0F;
+    const float left = side == anchor::Left    ? 0.0f
+                       : side == anchor::Right ? -static_cast<float>(width)
+                                               : -std::round(static_cast<float>(width) * 0.5f);
     result.centre = {left - 1.0f + static_cast<float>(image.width) / 2,
                      top - static_cast<float>(image.height) / 2, 0.0f};
     return result;

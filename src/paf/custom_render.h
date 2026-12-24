@@ -25,22 +25,44 @@ struct DrawContext {
 inline constexpr float kCameraDistance = 1080.0f * 2.5f;
 inline float DepthScale(float z) { return kCameraDistance / (kCameraDistance - z); }
 
+// Sprites fainter than this are not drawn. 0x68DF78.
+inline constexpr float kMinAlpha = 0.03f;
+
 // A textured rectangle in layout space, tinted by an RGBA colour.
 // `region` is the part of the texture to show: offset, then scale.
+// `angle` turns it about its centre, counterclockwise and in radians.
 // vsh.elf: paf::PhSPrim::Render 0x36F2B8.
 PAF_API void DrawSprite(DrawContext& context, gfx::TextureId texture, const Vec3& centre,
                         const Vec3& size, const std::array<float, 4>& colour,
-                        const std::array<float, 4>& region = {0.0f, 0.0f, 1.0f, 1.0f});
+                        const std::array<float, 4>& region = {0.0f, 0.0f, 1.0f, 1.0f},
+                        float angle = 0.0f);
+
+// The same with the image cut in three along x, y or both. The outer parts keep
+// their size times `scale`, or half the rectangle if that is less, and the middle
+// stretches. vsh.elf: PhSPrimDiv 0x36FF38 and 0x36DAD4.
+struct Parts {
+    bool x = false, y = false;
+    float scale = 1.0f;
+};
+PAF_API void DrawParts(DrawContext& context, gfx::TextureId texture, const Vec3& texture_size,
+                       const Parts& parts, const Vec3& centre, const Vec3& size,
+                       const std::array<float, 4>& colour);
 
 // Darkens what is there by an image in one shade of grey. This is what the firmware's
 // blend 0xB comes to: d - s * (1 - d) - d * s = d - s. 0x36EB30.
 PAF_API void DrawSubtracted(DrawContext& context, gfx::TextureId texture, const Vec3& centre,
                             const Vec3& size, float grey, const std::array<float, 4>& region);
 
-// Hands an image to the renderer. Empty if there is none, as in the tests.
-using TextureFactory = gfx::TextureId (*)(const gfx::Image&);
-PAF_API void SetTextureFactory(TextureFactory factory);
+// Hands images to the renderer and gives textures back to it.
+struct TextureFactory {
+    gfx::TextureId (*create)(const gfx::Image&) = nullptr;
+    void (*release)(gfx::TextureId) = nullptr;
+};
+PAF_API void SetTextureFactory(const TextureFactory& factory);
+// Empty if there is no renderer, as in the tests.
 PAF_API std::optional<gfx::TextureId> CreateTexture(const gfx::Image& image);
+// For a texture that nothing will draw again.
+PAF_API void ReleaseTexture(gfx::TextureId texture);
 
 // Content a plugin draws in place of a widget's own image. The firmware keeps
 // it at widget +0x3C. The widget owns it, so the plugin that made it must

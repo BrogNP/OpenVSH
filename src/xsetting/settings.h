@@ -17,6 +17,8 @@ enum class Id : std::uint16_t {
     Language = 0x69,
     ButtonAssign = 0x72,
     SoundEffect = 0x77,
+    DateFormat = 0x9A,
+    TimeFormat = 0x9B,
     AudioMultiOutput = 0xBB,
     DlnaFlag = 0x1A9,
     CategoryVersion = 0x1C5,

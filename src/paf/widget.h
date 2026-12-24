@@ -29,7 +29,7 @@ struct Vec3 {
 // group. vsh.elf: 0x38DAD0.
 namespace anchor {
 inline constexpr std::uint16_t Centre = 0x00, Left = 0x01, Right = 0x02;
-inline constexpr std::uint16_t Middle = 0x00, Top = 0x10, Baseline = 0x30;
+inline constexpr std::uint16_t Middle = 0x00, Top = 0x10, Bottom = 0x20, Baseline = 0x30;
 }  // namespace anchor
 
 // An authored vector whose components each name a layout table entry.
@@ -114,7 +114,12 @@ public:
     // Calls `expired` once, after this time. Setting a timer again replaces it.
     // vsh.elf: paf_0x12BB8E3F.
     void SetTimer(int id, float ms, std::function<void()> expired);
+    void ClearTimer(int id) { timers_.erase(id); }
+    // Its own and those of the widgets below it.
     void UpdateTimers(const FrameClock& clock);
+
+    // Changes its opacity, if it has one.
+    virtual void FadeTo(float, float /*duration_ms*/, const FrameClock&, Curve) {}
 
     virtual void OnKeycode(const KeyEvent&, const FrameClock&) {}
     virtual void OnFocusIn() {}
@@ -133,6 +138,8 @@ private:
         std::function<void()> expired;
     };
 
+    void CollectExpired(float ms, std::vector<std::function<void()>>& due);
+
     std::string name_;
     Vec3 position_;
     std::map<int, Timer> timers_;
@@ -146,22 +153,39 @@ class PAF_API PhPlane : public PhWidget {
 public:
     using PhWidget::PhWidget;
 
-    void SetTexture(gfx::TextureId texture) { texture_ = texture; }
-    void SetSize(const Vec3& size) { size_ = size; }
+    // The image's own size only matters if it is cut into parts.
+    void SetTexture(gfx::TextureId texture, const Vec3& texture_size = {}) {
+        texture_ = texture;
+        texture_size_ = texture_size;
+    }
+    void SetSize(const Vec3& size) { size_.Set(size); }
+    const Vec3& size() const { return size_.value(); }
+    void ResizeTo(const Vec3& size, float duration_ms, const FrameClock& clock,
+                  Curve curve = Curve::Damp) {
+        size_.MoveTo(size, duration_ms, clock, curve);
+    }
+    // How the image fills the plane: see DrawParts.
+    void SetParts(const Parts& parts) { parts_ = parts; }
+    // Darkens the picture by the image instead of drawing it (blend 0xB).
+    void SetSubtract(bool subtract) { subtract_ = subtract; }
     // Shows frames that are stacked in one image, top first, in a loop.
     // vsh.elf: vsh::TextureAnimation_Start.
     void StartTextureAnimation(int frames, float frame_ms);
 
+    void FadeTo(float target, float duration_ms, const FrameClock& clock, Curve curve) override {
+        alpha.MoveTo(target, duration_ms, clock, curve);
+    }
     void Update(const FrameClock& clock) override;
     // `at` is where the plane's position is measured from.
     void DrawAt(DrawContext& context, const Vec3& at) const override;
 
     AnimatedPosition offset;  // from its position
     AnimatedValue alpha{1.0f};
+    AnimatedValue angle{0.0f};  // of its own image, counterclockwise in radians
 
     int frame() const { return static_cast<int>(elapsed_ms_ / frame_ms_) % frames_; }
-    // Centre, relative to the parent. The plane's position is its left or right edge
-    // if the anchor (style 0x12) says so.
+    // Centre, relative to the parent. The plane's position is one of its edges if the
+    // anchor (style 0x12) says so.
     Vec3 Centre() const;
     void SetAnchor(std::uint16_t anchor) { anchor_ = anchor; }
     // Style 0x17. The alpha comes on top of the plane's own.
@@ -170,7 +194,10 @@ public:
 private:
     std::array<float, 4> colour_{1.0f, 1.0f, 1.0f, 1.0f};
     std::optional<gfx::TextureId> texture_;
-    Vec3 size_;
+    Vec3 texture_size_;
+    AnimatedPosition size_;
+    Parts parts_;
+    bool subtract_ = false;
     std::uint16_t anchor_ = 0;
     int frames_ = 1;
     float frame_ms_ = 1.0f;

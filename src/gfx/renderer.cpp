@@ -92,6 +92,12 @@ struct Renderer::Impl {
     VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
     VkPipelineLayout pipeline_layout = VK_NULL_HANDLE;
     std::vector<Texture> textures;
+    struct Released {
+        TextureId texture;
+        std::uint32_t frames;  // still to wait
+    };
+    std::vector<Released> released;
+    std::vector<TextureId> free_textures;
     std::vector<VkPipeline> pipelines;
     PipelineId sprite{}, subtract{};
     bool stale = true;
@@ -439,7 +445,14 @@ struct Renderer::Impl {
         }
 
         // Kept in `textures` from the start, so a failure below cannot leak it.
-        Texture& texture = textures.emplace_back();
+        auto id = static_cast<TextureId>(textures.size());
+        if (free_textures.empty()) {
+            textures.emplace_back();
+        } else {
+            id = free_textures.back();
+            free_textures.pop_back();
+        }
+        Texture& texture = textures[static_cast<std::size_t>(id)];
         texture.format = VK_FORMAT_B8G8R8A8_UNORM;
         texture.extent = {width, height};
         CreateImage(texture, levels, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
@@ -469,7 +482,20 @@ struct Renderer::Impl {
             throw;
         }
         clean_up();
-        return static_cast<TextureId>(textures.size() - 1);
+        return id;
+    }
+
+    // Called for each frame drawn, once an older one has finished. A texture can be
+    // freed when every frame that was under way at its release has.
+    void FreeReleased() {
+        std::erase_if(released, [&](Released& entry) {
+            if (entry.frames-- > 0) return false;
+            Texture& texture = textures[static_cast<std::size_t>(entry.texture)];
+            DestroyTexture(texture);
+            texture = {};
+            free_textures.push_back(entry.texture);
+            return true;
+        });
     }
 
     // Runs commands and waits for them. Only for loading and resizing.
@@ -896,6 +922,7 @@ struct Renderer::Impl {
         if (acquired != VK_SUBOPTIMAL_KHR) Check(acquired, "acquiring an image");
         // Reset only once a submit is certain, or the next wait never returns.
         vkResetFences(device, 1, &frame.done);
+        FreeReleased();
         vkResetCommandPool(device, frame.pool, 0);
         vkResetDescriptorPool(device, frame.descriptors, 0);
         Record(frame, image, markers, draws);
@@ -960,6 +987,10 @@ PipelineId Renderer::CreatePipeline(std::span<const std::uint32_t> vertex,
                                     std::span<const std::uint32_t> fragment, Blend blend,
                                     Format target) {
     return impl_->CreatePipeline(vertex, fragment, blend, target);
+}
+
+void Renderer::ReleaseTexture(TextureId texture) {
+    impl_->released.push_back({texture, kFramesInFlight});
 }
 
 PipelineId Renderer::SpritePipeline() const { return impl_->sprite; }

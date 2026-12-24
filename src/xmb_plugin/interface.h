@@ -6,7 +6,7 @@ namespace xmb {
 
 // The parts of the XMB's state in use so far. See docs/research/settings.md.
 inline constexpr unsigned kDepth = 0x0F;  // how many submenus deep
-inline constexpr unsigned kShown = 0x40;
+inline constexpr unsigned kShown = 0x40, kVisibility = 0x1C0;
 
 // Interface 'XMB2' of the xmb_plugin view.
 inline constexpr int kInterface = 0x584D4232;

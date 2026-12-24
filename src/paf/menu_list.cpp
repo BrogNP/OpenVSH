@@ -21,11 +21,6 @@ constexpr float kPlain = 0.9f, kSelected = 1.0f;
 constexpr float kFocusScale = 1.06f;
 constexpr float kFocusMs = 100.0f;
 
-// The rectangles of the blurred images: 0x3953D4, 0x39556C and 0x394ECC.
-constexpr float kGlowMargin = 47.0f, kShadowMargin = 17.0f;
-constexpr float kInset = 1.5f;
-constexpr float kMinAlpha = 0.03f;
-
 constexpr float kShadowGrey = 64.0f / 255.0f;  // 0xFF404040
 
 }  // namespace
@@ -116,9 +111,9 @@ float PhMenuList::RowY(int index) const {
            (top() - static_cast<float>(index)) * pitch_;
 }
 
-// Textures are never freed, so each text is only drawn once.
-const PhMenuList::Image* PhMenuList::Draw(const std::u16string& text, float size) {
-    static std::map<std::pair<float, std::u16string>, std::optional<Image>> drawn;
+// Each text is only drawn once, and kept for the next time the menu opens.
+const TextSprite* PhMenuList::Draw(const std::u16string& text, float size) {
+    static std::map<std::pair<float, std::u16string>, std::optional<TextSprite>> drawn;
     const auto [entry, is_new] = drawn.try_emplace({size, text});
     PhFont* const font = PhFont::Current();
     if (is_new && font) {
@@ -127,13 +122,7 @@ const PhMenuList::Image* PhMenuList::Draw(const std::u16string& text, float size
         if (!lines) {
             Log("menu row: {}", lines.error());
         } else if (!lines->empty()) {
-            const TextImage& line = lines->front();
-            if (const auto texture = CreateTexture(line.image)) {
-                entry->second = Image{*texture, CreateTexture(MakeTextGlow(line.image)),
-                                      CreateTexture(MakeTextShadow(line.image)), line.centre,
-                                      {static_cast<float>(line.image.width),
-                                       static_cast<float>(line.image.height), 0.0f}};
-            }
+            entry->second = MakeTextSprite(lines->front(), true);
         }
     }
     return entry->second ? &*entry->second : nullptr;
@@ -145,30 +134,19 @@ void PhMenuList::DrawAt(DrawContext& context, const Vec3& at) const {
         const float row = static_cast<float>(i) - top();
         if (row <= -1.0f || row >= static_cast<float>(visible_)) continue;
         const Item& item = items_[i];
-        const Image* const image = Draw(item.text, text_size_);
+        const TextSprite* const image = Draw(item.text, text_size_);
         if (!image) continue;
         const float scale = item.scale.value();
         const float width = image->size.x, height = image->size.y;
         // Rows grow from the left edge of their image.
         const Vec3 centre{from.x + image->centre.x + width * 0.5f * (scale - 1.0f),
                           from.y + RowY(i) + image->centre.y, from.z};
-        const auto blurred = [&](float margin) {
-            return Vec3{(width + margin) * scale, (height + margin) * scale, 0.0f};
-        };
-        const auto region = [&](float margin) {
-            const float inset = kInset / (width + margin);
-            return std::array{inset, 0.0f, 1.0f - 2.0f * inset, 1.0f};
-        };
-        if (image->shadow) {
-            // A row that has been selected keeps a longer shadow: the firmware sets
-            // style 0x39 when it stops being so.
-            const float x = item.was_selected ? 4.0f : 3.0f, y = item.was_selected ? -5.0f : -3.0f;
-            DrawSubtracted(context, *image->shadow, {centre.x + x, centre.y + y, centre.z},
-                           blurred(kShadowMargin), kShadowGrey, region(kShadowMargin));
-        }
-        if (const float glow = i == selected_ ? glow_ : 0.0f; image->glow && glow >= kMinAlpha) {
-            DrawSprite(context, *image->glow, centre, blurred(kGlowMargin),
-                       {1.0f, 1.0f, 1.0f, glow}, region(kGlowMargin));
+        // A row that has been selected keeps a longer shadow: the firmware sets style
+        // 0x39 when it stops being so.
+        const float x = item.was_selected ? 4.0f : 3.0f, y = item.was_selected ? -5.0f : -3.0f;
+        DrawTextShadow(context, *image, {centre.x + x, centre.y + y, centre.z}, scale, kShadowGrey);
+        if (const float glow = i == selected_ ? glow_ : 0.0f; glow >= kMinAlpha) {
+            DrawTextGlow(context, *image, centre, scale, glow);
         }
         const float grey = i == selected_ ? kSelected : kPlain;
         DrawSprite(context, image->text, centre, {width * scale, height * scale, 0.0f},

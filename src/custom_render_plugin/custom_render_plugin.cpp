@@ -166,7 +166,7 @@ void PlayBootSound() {
 // 0x15DC4.
 bool StartColdBoot() {
     paf::View* const view = paf::View::Find("custom_render_plugin");
-    if (!view || !view->PageOpen("page_coldboot") || !view->PlayAnimation("anim_coldboot2")) {
+    if (!view || !view->PageOpen("page_coldboot", 10) || !view->PlayAnimation("anim_coldboot2")) {
         return false;
     }
     LoadBootLogo();

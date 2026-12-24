@@ -1,6 +1,7 @@
 // basic_plugins.sprx: system_plugin, msgdialog_plugin and impose_plugin share
-// it. Only system_plugin exists, and only what the background and the sounds
-// need of it.
+// it. Only system_plugin exists, and only its clock and what the background and the
+// sounds need of it.
+#include "basic_plugins/busy.h"
 #include "basic_plugins/interface.h"
 #include "custom_render_plugin/interface.h"
 
@@ -14,12 +15,14 @@ basic_plugins::Colour g_colour{0.32f, 0.36f, 0.37f, 1.0f};  // 0x4FDFC, set at 0
 basic_plugins::SystemInterface g_system{
     .colour = [] { return g_colour; },
     .set_colour = [](const basic_plugins::Colour& colour) { g_colour = colour; },
-    .show_background = ShowBackground};
+    .show_background = ShowBackground,
+    .show_clock = basic_plugins::busy::ShowClock};
 
 void Init(paf::View* view) { view->SetInterface(basic_plugins::kSystemInterface, &g_system); }
 
-// 0x6ED4 sets the other default sounds too, which nothing here uses yet.
+// 0x44A8. 0x6ED4 sets the other default sounds too, which nothing here uses yet.
 void Start(paf::View* view) {
+    basic_plugins::busy::Open(*view);
     using enum paf::DefaultSound;
     paf::View::SetDefaultSound(CategoryMove, view->name(), "snd_cursor");
     paf::View::SetDefaultSound(ListPush, view->name(), "snd_decide");

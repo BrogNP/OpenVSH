@@ -23,11 +23,13 @@ void Startup::Begin() {
 
 void Startup::LoadBasePlugins() {
     const auto load = [this](const char* name, const char* module, const char* resource,
-                             int callbacks = 1, std::function<void(paf::View&)> loaded = {}) {
+                             int callbacks = 1, std::function<void(paf::View&)> loaded = {},
+                             int priority = 100) {
         views_.Load({.name = name,
                      .module = std::string("/dev_flash/vsh/module/") + module,
                      .resource = std::string("/dev_flash/vsh/resource/") + resource,
-                     .callbacks_interface = callbacks},
+                     .callbacks_interface = callbacks,
+                     .priority = priority},
                     [loaded = std::move(loaded)](paf::View& view) {
                         paf::Log("view {} loaded", view.name());
                         if (loaded) loaded(view);
@@ -44,9 +46,9 @@ void Startup::LoadBasePlugins() {
     load("msgdialog_plugin", "basic_plugins.sprx", "msgdialog_plugin.rco",
          basic_plugins::kMsgDialogCallbacks);
     load("impose_plugin", "basic_plugins.sprx", "impose_plugin.rco",
-         basic_plugins::kImposeCallbacks);
+         basic_plugins::kImposeCallbacks, {}, 7);
     load("soundvisualizer_plugin", "soundvisualizer_plugin.sprx", "soundvisualizer_plugin.rco");
-    load("xmb_plugin", "xmb_plugin.sprx", "xmb_plugin_normal.rco");
+    load("xmb_plugin", "xmb_plugin.sprx", "xmb_plugin_normal.rco", 1, {}, 0x32);
 
     base_plugins_pending_ = true;
     jobs_.Start({}, [this] {

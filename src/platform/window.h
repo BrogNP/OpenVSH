@@ -21,7 +21,8 @@ public:
     virtual bool Pump() = 0;
     // Drawable size; zero while minimised.
     virtual Extent size() const = 0;
-    // Held buttons as paf::pad bits, from the keyboard and first gamepad.
+    // Held buttons as paf::pad bits, from the keyboard and the gamepad
+    // in use.
     virtual std::uint32_t Buttons() = 0;
     virtual void* native_handle() const = 0;
 };

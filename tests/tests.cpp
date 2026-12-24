@@ -17,9 +17,11 @@
 #include "paf/layout_table.h"
 #include "paf/menu_list.h"
 #include "paf/module.h"
+#include "paf/pad.h"
 #include "paf/png.h"
 #include "paf/rco.h"
 #include "paf/sound.h"
+#include "paf/text.h"
 #include "paf/timer.h"
 #include "paf/view.h"
 #include "paf/xm_bar.h"
@@ -29,19 +31,24 @@
 #include "raf/player.h"
 #include "sysconf_plugin/setting_page.h"
 #include "sysconf_plugin/sound_config.h"
+#include "vsh/date_time.h"
 #include "xmbml/xmbml.h"
 #include "xmw/registry.h"
 #include "xsetting/settings.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <memory>
+#include <numbers>
 #include <string_view>
 #include <thread>
 
@@ -145,6 +152,92 @@ void TestKeyRepeat() {
     EXPECT(locked.Update(pad::Up, 10.0f).size() == 1);
 }
 
+void TestPad() {
+    namespace pad = paf::pad;
+    using paf::PadState;
+    paf::PadReader reader;
+    const auto read = [&](PadState first, PadState second = {}) {
+        return reader.Update(std::array{first, second});
+    };
+    EXPECT(read({}) == 0 && reader.active() == -1);
+
+    // The stick: 37 is still nothing, and 70 of what is left makes a direction.
+    EXPECT(read({.stick_x = 37}) == 0 && reader.active() == -1);
+    EXPECT(read({.stick_x = 86}) == 0 && reader.active() == 0);
+    EXPECT(read({.stick_x = 87}) == pad::Right);
+    EXPECT(read({.stick_x = 84}) == pad::Right);  // it lets go later
+    EXPECT(read({.stick_x = 83}) == 0);
+    EXPECT(read({.stick_x = -128}) == pad::Left);
+    read({});
+    EXPECT(read({.stick_y = 127}) == pad::Down);
+    read({});
+    EXPECT(read({.stick_y = -128}) == pad::Up);
+    read({});
+
+    // Up and down win over left and right on the buttons, but not on the stick.
+    EXPECT(read({pad::Up | pad::Right | pad::Cross}) == (pad::Up | pad::Cross));
+    read({});
+    EXPECT(read({.stick_x = 127, .stick_y = 127}) == (pad::Right | pad::Down));
+    read({});
+    // The first direction stays while it is held.
+    EXPECT(read({pad::Right}) == pad::Right);
+    EXPECT(read({pad::Right | pad::Up}) == pad::Right);
+    EXPECT(read({pad::Up}) == pad::Up);
+    read({});
+    read({});
+
+    // A new press takes over from another gamepad.
+    EXPECT(read({}, {pad::Circle}) == pad::Circle && reader.active() == 1);
+    EXPECT(read({pad::Cross}, {pad::Circle}) == pad::Cross && reader.active() == 0);
+    EXPECT(read({pad::Cross}, {pad::Circle}) == pad::Cross);
+}
+
+void TestDateTime() {
+    std::tm time{};
+    time.tm_mon = 11;
+    time.tm_mday = 4;
+    time.tm_min = 5;
+    EXPECT(vsh::FormatDateTime(time, 2, 0) == u"12/4 12:05 AM");
+    EXPECT(vsh::FormatDateTime(time, 1, 1) == u"4/12 0:05");
+    time.tm_hour = 13;
+    EXPECT(vsh::FormatDateTime(time, 0, 0) == u"12/4 1:05 PM");
+    EXPECT(vsh::FormatDateTime(time, 0, 1) == u"12/4 13:05");
+}
+
+// The rectangles that DrawParts makes: centre and size in pixels, then the region.
+void TestParts() {
+    gfx::DrawList draws;
+    paf::DrawContext context{draws, 1920, 1080, {}, {}};
+    const paf::Vec3 image{24.0f, 24.0f, 0.0f};
+    const auto rectangle = [&](std::size_t i) {
+        std::array<float, 16> values;
+        std::memcpy(values.data(), draws[i].constants.data(), sizeof(values));
+        return std::array{values[0] * 960.0f, values[1] * 540.0f, values[4] * 960.0f,
+                          values[7] * 540.0f, values[12], values[13], values[14], values[15]};
+    };
+    const auto near = [](const auto& a, const std::array<float, 8>& b) {
+        return std::ranges::equal(a, b, [](float x, float y) { return Near(x, y, 0.001f); });
+    };
+    const std::array white{1.0f, 1.0f, 1.0f, 1.0f};
+    constexpr float kThird = 1.0f / 3.0f;
+    paf::DrawParts(context, {}, image, {.x = true, .y = true}, {}, {592.0f, 60.0f, 0.0f}, white);
+    EXPECT(draws.size() == 9);
+    EXPECT(near(rectangle(0), {-292.0f, 26.0f, 8.0f, 8.0f, 0.0f, 0.0f, kThird, kThird}));
+    EXPECT(near(rectangle(4), {0.0f, 0.0f, 576.0f, 44.0f, kThird, kThird, kThird, kThird}));
+    draws.clear();
+    paf::DrawParts(context, {}, image, {.x = true}, {}, {10.0f, 60.0f, 0.0f}, white);
+    EXPECT(draws.size() == 2);  // too narrow for a middle
+    draws.clear();
+    // A quarter turn anticlockwise: what pointed right points up.
+    paf::DrawSprite(context, {}, {}, {96.0f, 54.0f, 0.0f}, white, {0.0f, 0.0f, 1.0f, 1.0f},
+                    std::numbers::pi_v<float> / 2);
+    const auto turned = rectangle(0);
+    std::array<float, 16> values;
+    std::memcpy(values.data(), draws[0].constants.data(), sizeof(values));
+    EXPECT(Near(turned[2], 0.0f, 0.001f) && Near(values[5] * 540.0f, 96.0f, 0.001f));
+    EXPECT(Near(values[6] * 960.0f, -54.0f, 0.001f));
+}
+
 void TestPlane() {
     const paf::FrameClock clock;
     paf::PhPlane plane("arrow");
@@ -153,6 +246,9 @@ void TestPlane() {
     EXPECT(plane.Centre().x == 15.0f);
     plane.SetAnchor(paf::anchor::Right);
     EXPECT(plane.Centre().x == -15.0f);
+    plane.SetAnchor(paf::anchor::Right | paf::anchor::Top);
+    EXPECT(plane.Centre().x == -15.0f && plane.Centre().y == -15.0f);
+    plane.SetAnchor(paf::anchor::Right);
     plane.offset.MoveTo({-104.8f, 0.0f, 0.0f}, 120.0f, clock);
     plane.alpha.Set(0.0f);
     plane.alpha.MoveTo(1.0f, 100.0f, clock, paf::Curve::Linear);
@@ -171,6 +267,13 @@ void TestPlane() {
     EXPECT(calls == 0);
     for (int i = 0; i < 5; ++i) plane.UpdateTimers(clock);
     EXPECT(calls == 1);
+    // The timers of a widget below run too.
+    auto& child = plane.AddChild(std::make_unique<paf::PhPlane>("child"));
+    child.SetTimer(1, 10.0f, [&] { ++calls; });
+    child.SetTimer(2, 10.0f, [&] { calls += 100; });
+    child.ClearTimer(2);
+    plane.UpdateTimers(clock);
+    EXPECT(calls == 2);
 
     EXPECT(paf::DepthScale(0.0f) == 1.0f && Near(paf::DepthScale(-2700.0f), 0.5f));
 }
@@ -720,6 +823,40 @@ void TestMenuList(const std::filesystem::path& firmware, const paf::LayoutTable&
     EXPECT(list.glow() == 0.0f);
 }
 
+// What the status strip and the clock beside it are made of.
+void TestStatusStrip(const std::filesystem::path& firmware, const paf::Rco& xmb,
+                     const paf::LayoutTable& table) {
+    using paf::Rco;
+    const auto* const base = xmb.Find(Rco::Plane, "indi_base");
+    const auto* const clock = xmb.Find(Rco::TextBox, "clock");
+    EXPECT(base && clock);
+    if (!base || !clock) return;
+    const auto* const image = xmb.TextureOf(*base, 0x58);
+    EXPECT(image && image->name == "tex_indi_bg");
+    EXPECT(xmb.TextureOf(*clock, 0x58) == nullptr);
+    const paf::PhText text(*clock, table);
+    EXPECT(text.size() == 26.0f && text.position().y == -12.0f);
+
+    const auto system = Rco::Parse(ReadFile(firmware / "vsh/resource/system_plugin.rco"));
+    const auto* const shadow = system ? system->Find(Rco::Texture, "tex_busy_shadow") : nullptr;
+    const auto* const face = system ? system->Find(Rco::Texture, "tex_busy") : nullptr;
+    EXPECT(shadow && face);
+    if (!shadow || !face) return;
+    // Both are DXT5. 46 pixels end inside a block.
+    const auto dark = paf::ReadGim(system->TextureData(*shadow).value_or(std::vector<std::uint8_t>{}));
+    const auto light = paf::ReadGim(system->TextureData(*face).value_or(std::vector<std::uint8_t>{}));
+    EXPECT(dark && dark->width == 46 && dark->pixels.size() == 46 * 46 * 4);
+    EXPECT(light && light->width == 36);
+    if (!dark || !light) return;
+    const auto pixel = [](const gfx::Image& from, std::size_t x, std::size_t y) {
+        return &from.pixels[(y * from.width + x) * 4];
+    };
+    EXPECT(pixel(*dark, 0, 0)[0] == 0 && pixel(*dark, 0, 0)[3] == 255);
+    EXPECT(pixel(*dark, 23, 10)[0] > 40);
+    EXPECT(pixel(*light, 18, 3)[3] == 255 && pixel(*light, 18, 18)[3] == 255);
+    EXPECT(pixel(*light, 18, 10)[3] == 0);
+}
+
 void TestSystemColour() {
     const auto at = [](int month, int day, int hour) {
         std::tm time{};
@@ -963,6 +1100,11 @@ void TestText(const std::filesystem::path& firmware) {
     };
     EXPECT(top((*block)[0]) == 0.0f && top((*block)[1]) == -21.0f);
     EXPECT((*block)[0].centre.x == static_cast<float>((*block)[0].image.width) / 2 - 1.0f);
+    // Its last pixel but the border ends at the position.
+    const auto right = (*font)->DrawLines(
+        u"12:05 PM", {.size = 26.0f, .anchor = paf::anchor::Right | paf::anchor::Baseline});
+    EXPECT(right && right->size() == 1 &&
+           right->front().centre.x + static_cast<float>(right->front().image.width) / 2 == 1.0f);
     const auto title = (*font)->DrawLines(u"Title", {.size = 32.0f, .anchor = paf::anchor::Left});
     EXPECT(title && title->size() == 1 && top((*title)[0]) == 16.0f);
 }
@@ -1460,6 +1602,7 @@ void TestFirmware(const std::filesystem::path& firmware) {
                                               etc / "layout_factor_table_1080.txt");
     EXPECT(table.has_value());
     if (table) {
+        TestStatusStrip(firmware, *xmb, *table);
         TestBar(*xmb, *menu, *table);
         TestList(*table);
         TestSubmenuList(*table);
@@ -1484,6 +1627,9 @@ int main(int argc, char** argv) {
         TestNavigationCurve();
         TestTimedCurves();
         TestKeyRepeat();
+        TestPad();
+        TestDateTime();
+        TestParts();
         TestPlane();
         TestXmbml();
         TestPng();

@@ -1,44 +1,61 @@
 # Clock and status strip
 
-Status: static trace. Nothing here is implemented. Addresses are in `xmb_plugin.sprx.elf` unless `vsh.elf` is named.
+Status: static trace of 4.93, ported except where noted. Values are at 1080 lines. The strip is in `src/xmb_plugin/indicator.cpp`, its text in `src/vsh/date_time.cpp` and the round clock in `src/basic_plugins/busy.cpp`.
 
-## Layout
+## The strip
 
-`page_xmb_indicator` in `xmb_plugin_normal.rco` holds the widgets. `0x4BD8` opens it straight after `page_xmb`, and `0xCB44` sets it up.
+Addresses are in `xmb_plugin.sprx`. `0x4BD8` opens `page_xmb_indicator` of `xmb_plugin_normal.rco` straight after `page_xmb`, with priority `0x17`, and `0xCB44` sets it up.
 
 | Widget | Contents | Position within its parent |
 |---|---|---|
-| `indi_base` | `tex_indi_bg`, 560 × 82, resize mode 3 | (0, −74) from grid entries 12 and 13, anchor `0x12` |
-| `indi_adjust` | Empty parent of everything below | (−26, 0) from grid entries 656 and 657 |
-| `clock` | Text, anchor `0x32`, with a dark shadow at (4, −5) | (0, −12) |
-| `message`, `chat` | 32 × 32 icons | −244 and −274 |
-| `online`, with the text `online_num` | 32 × 32 icon and a number | −342 |
-| `avatar`, `plus` | 32 × 32 icons | −376 and −410 |
+| `indi_base` | `tex_indi_bg`, cut into nine parts | Right, top edge at (960, 466) |
+| `indi_adjust` | Empty parent of everything below | (804, 436) |
+| `clock` | White text, size 26 (`grid[0x13]`) | Right, baseline at (0, −12) |
+| `message`, `chat` | 32 × 32 icons | x = −244 and −274 |
+| `online`, with the text `online_num` | 32 × 32 icon and a number | x = −342 |
+| `avatar`, `plus` | 32 × 32 icons | x = −376 and −410 |
 
-Offsets are multiplied by layout factor 5 or 7, which are both 1 at 1080 lines.
+- The clock's shadow is at (4, −4), which `0xCB44` sets over the resource's (4, −5). It is subtracted, in the resource's grey of 0.25.
+- `indi_base` starts at the authored 560 × 82. Each update sends it over 200 ms, with curve 5, to a width of `grid[0xC]` − `grid[0x290]` + 462 = 592, or 180 less if bit 0 of the flags at `+0xC` is clear. The flags start at 3.
+- Its height is 60, or 88 while there is a message (bit 1 of the flags). Where layout factor 5 is under 0.5, the 88 is 82.
 
-## Update: `0xBC08`
+The update at `0xBC08` also does this:
 
 - `online`, `online_num` and `avatar` show only when the state at `+0x58` is 3. **[I]** That means signed in to PSN.
 - `chat`, `message` and `plus` each follow one flag, at `+0x40`, `+0x41` and `+0x42`.
-- The strip is grid[12] − grid[656] plus 462 wide, or plus 282 if bit 0 of the flags at `+0xC` is clear. The flags start at 3. The width changes over 200 ms.
-- If there is a message (`+0x48`), a `vsh::ScrollText` runs inside the strip.
-- The whole `indicator` fades to 1 or 0 over the time at `+0x520` of the XMB object. It shows if the flag at `+5` is set and `vshcommon_0xB53FD739` is not 0, or if bit `0x10` of the flags is set. `0xC4C0` sets the flag at `+5` and `0xC4B0` clears it. Both are called from `0x2838`, which moves the XMB between its states.
+- A message (`+0x48`) runs through the strip as a `vsh::ScrollText`.
+- `indicator` fades to 1 or 0 over the time at `+0x520` of the XMB object (200 ms), in a straight line. The same flag goes to entry `0x50` of `system_plugin`, below.
 
-## Clock text: `vsh.elf` `0x33F8EC`
+`0x2838` shows the strip (`0xC4C0`) when the XMB's state has any of the bits `0x1C0` and none of `0x30`, and hides it otherwise (`0xC4B0`). So it stays in submenus and beside the settings' side panel, and goes under the XMB's own option menu. `vshcommon_0xB53FD739` can also hide it: it returns whether a count of requests to hide it is 0.
 
-Runs on a timer and redraws when the date, the time or a setting changes.
+Not done: the icons and messages, which all need the network.
 
-| Date setting (`0x7318FC`) | 12-hour | 24-hour |
+## The text: `vsh.elf` `0x33F8EC`
+
+Runs every 1000 ms (timer `0x64`) and redraws when the date, the time or a setting changes.
+
+| Date setting | 12-hour | 24-hour |
 |---|---|---|
 | 1 | `%d/%m %I:%M %p` | `%d/%m %H:%M` |
 | 0 or 2 | `%m/%d %I:%M %p` | `%m/%d %H:%M` |
 
-`vsh::SetDateTimeDisplayType` (`0x352540`) stores the date setting and the 12 or 24-hour setting (0 is 12-hour). `paf::DateTime::Format` (`0x425D20`) writes hours without a leading zero in both, and minutes with one.
+`paf::DateTime::Format` (`0x425D20`) gives only minutes a leading zero. `%p` is AM or PM.
 
-## Unresolved
+The settings are `/setting/dateTime/dateFormat` (`0x9A`) and `timeFormat` (`0x9B`, 0 for 12-hour). A US console starts with 2 and 0. If they cannot be read, the shell uses 0 and 1.
 
-- The factory defaults of the two settings, which the console keeps in its registry.
-- How the text size in the resource (10, with grid entry 19) becomes pixels.
-- How resize mode 3 and style `0x23` stretch `tex_indi_bg`.
-- What `vshcommon_0xB53FD739` reports.
+## The round clock: `system_plugin`
+
+Addresses are in `basic_plugins.sprx`. `0x44A8` opens `page_busy` with priority `0x14`, so it lies over the strip. All images are DXT5.
+
+| Widget | Image | |
+|---|---|---|
+| `busy_icon_shadow` | `tex_busy_shadow` | Subtracted (blend `0xB`) |
+| `busy_icon_anim1` | `tex_busy` | Only while busy |
+| `busy_icon` | `tex_busy` | At (830, 436), 36 × 36 |
+| `busy_short`, `busy_long` | `tex_busy_s`, `tex_busy_l` | The hands, 8 × 36, turning about their centre |
+
+Entry `0x50` of interface 1 (`0x3824`) shows or hides it. Entries `0x44` and `0x48` add to and take from a count of things that are busy. `0x3584` then fades the parts over 100 ms.
+
+`0x3454` sets the hands at once and every 1000 ms (timer `0x1F4`). `0x3354` turns each to its place over 750 ms with curve 5, always clockwise. The long hand counts seconds of the hour and the short one seconds of the half day, so both move steadily.
+
+Not done: the busy state, in which `0x77A4` spins the hands and `busy_icon_anim1` grows and fades.

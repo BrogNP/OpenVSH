@@ -31,8 +31,10 @@ public:
         XmList = 0x806,  // a list on its own, as in the settings
         MenuList = 0x809,
         MenuItem = 0x80A,
+        TextBox = 0x80D,
         AnimationTable = 0x900,
         Animation = 0x901,
+        AnimationFade = 0x906,
         AnimationDelay = 0x907,
         AnimationEvent = 0x908,
     };
@@ -42,6 +44,7 @@ public:
         std::string name;                 // empty when unnamed
         std::vector<std::uint8_t> data;   // type-specific attributes, big-endian
         std::vector<std::uint32_t> children;
+        std::uint32_t place = 0;          // in the file, which references use
 
         std::uint16_t U16(std::size_t offset) const;
         std::uint32_t U32(std::size_t offset) const;
@@ -67,10 +70,14 @@ public:
     std::expected<std::u16string, std::string> Text(std::uint16_t language,
                                                     std::string_view name) const;
 
-    // The string that a node refers to, such as the text of a menu's item. Empty
-    // if it refers to none.
+    // The string that a node refers to at `offset`, such as the text of a menu's item.
+    // Empty if it refers to none.
     std::expected<std::u16string, std::string> TextOf(std::uint16_t language,
-                                                      const Node& node) const;
+                                                      const Node& node,
+                                                      std::size_t offset = 0) const;
+
+    // The texture that a widget's reference at `offset` means, or null.
+    const Node* TextureOf(const Node& node, std::size_t offset) const;
 
     // What a node's reference at `offset` calls, for example
     // native:/anim_coldboot_ShowGUI. Empty if it names nothing.

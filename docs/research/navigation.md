@@ -21,6 +21,20 @@ Status: static trace of 4.93 `vsh.elf`, `/PS3_OS/02_VSH/Executable/vsh.elf` in G
 
 The delay timer starts at −1 and counts down, so the first repeat needs 295 ms. Timers reset to 0 after a repeat and do not carry over the excess. The button table is at `0x6FD63C`; Circle is keycode `0x1B` (decide) and Cross `0x1C` (cancel) before the system's enter-button setting is applied.
 
+## Gamepads
+
+`0x444190` reads seven gamepads. Ported in `src/paf/pad.cpp`.
+
+The left stick stands in for the directional buttons:
+
+1. Each axis runs from −128 to 127. Within a radius of 37 (`0x6FDA60`) it counts as centred; the rest is stretched over the whole range.
+2. An axis counts as a direction from 70 (`0x6FDA5C`) and stops below 66 (`0x6FDA58`).
+3. If any direction from the last frame is still held, last frame's directions stay as they were. Otherwise up and down win over left and right, unless both come from the stick.
+
+One gamepad is in use at a time: the first with anything held, until another has a new press or its stick moves by more than √24 in a frame. The function that calls `0x444190` does this.
+
+On Windows, Xbox gamepads come from XInput and Sony's (DualShock 4, DualSense) from their raw reports, in `src/platform/win32/gamepad.cpp`.
+
 ## Left and right: `PhXmBar`
 
 The `xmenu` widget in `xmb_plugin_normal.rco` is a `PhXmBar`. Its key handler is `0x3AF01C`.

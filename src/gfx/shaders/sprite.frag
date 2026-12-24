@@ -1,6 +1,7 @@
 #version 450
 layout(std140, binding = 0) uniform Constants {
-    vec4 rect;
+    vec4 centre;
+    vec4 axes;
     vec4 colour;
     vec4 region;
 };

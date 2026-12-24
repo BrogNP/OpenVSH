@@ -25,8 +25,8 @@ enum class Blend {
     Subtract,  // what is there minus the source's colour; keeps the alpha
 };
 
-// Owns the Vulkan device and swapchain. Main thread only. Textures and
-// pipelines live as long as the renderer.
+// Owns the Vulkan device and swapchain. Main thread only. Targets and pipelines
+// live as long as the renderer.
 class PAF_API Renderer {
 public:
     // Throws std::runtime_error if Vulkan 1.3 is not available.
@@ -41,6 +41,9 @@ public:
     // `pixels` holds every level as tightly packed B, G, R, A, largest first.
     TextureId CreateTexture(std::uint32_t width, std::uint32_t height, std::uint32_t levels,
                             std::span<const std::uint8_t> pixels);
+    // Frees a texture once the frames that may still use it are done. Its id can then
+    // be given out again.
+    void ReleaseTexture(TextureId texture);
     // A texture that draws can go to. It starts transparent black.
     TextureId CreateTarget(Format format, std::uint32_t width, std::uint32_t height);
     // The same, always as large as the output. Its contents last one frame.

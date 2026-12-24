@@ -5,6 +5,7 @@
 #include "paf/log.h"
 #include "paf/menu_list.h"
 #include "paf/sound.h"
+#include "paf/text.h"
 #include "paf/xm_bar.h"
 #include "paf/xm_list.h"
 #include "platform/path_resolver.h"
@@ -12,6 +13,7 @@
 #include <algorithm>
 #include <bit>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 
 namespace paf {
@@ -27,6 +29,13 @@ constexpr std::size_t Init = 0x38, CursorMove = 0x5C, ScrollIn = 0x64, Push = 0x
 namespace menu_event {
 constexpr std::size_t Init = 0x38, Push = 0x80, CursorMove = 0x88;
 }
+
+// Where planes store their image, as texts store their words, and how it is cut.
+namespace plane_data {
+constexpr std::size_t Texture = 0x58, Mode = 0x60;
+}
+
+unsigned g_opened = 0;  // pages so far
 
 ViewTable* g_views = nullptr;  // the firmware keeps this at 0x73191C
 
@@ -46,11 +55,27 @@ std::expected<Rco, std::string> LoadResource(const platform::PathResolver& resol
 
 View::~View() {
     if (initialised_ && callbacks_.stop) callbacks_.stop(this);
+    for (const auto& [name, texture] : textures_) {
+        if (texture) ReleaseTexture(texture->id);
+    }
 }
 
 void* View::GetInterface(int id) const {
     const auto found = interfaces_.find(id);
     return found == interfaces_.end() ? nullptr : found->second;
+}
+
+std::optional<View::LoadedTexture> View::TextureFor(const Rco::Node& node) {
+    const auto [entry, is_new] = textures_.try_emplace(node.name);
+    if (!is_new) return entry->second;
+    const auto image = GetTexture(node.name);
+    if (!image) {
+        Log("view {}: {}: {}", name_, node.name, image.error());
+    } else if (const auto texture = CreateTexture(*image)) {
+        entry->second = LoadedTexture{
+            *texture, {static_cast<float>(image->width), static_cast<float>(image->height), 0.0f}};
+    }
+    return entry->second;
 }
 
 // vsh.elf: PafBuildRcoWidget 0x35F82C.
@@ -111,6 +136,13 @@ std::unique_ptr<PhWidget> View::Build(const Rco::Node& node, std::vector<Init>& 
         plane->SetSize(attributes.size.Resolve(table));
         plane->SetColour(attributes.colour);
         plane->SetAnchor(attributes.anchor);
+        if (const Rco::Node* const texture = resource_->TextureOf(node, plane_data::Texture)) {
+            if (const auto loaded = TextureFor(*texture)) {
+                plane->SetTexture(loaded->id, loaded->size);
+            }
+        }
+        const std::uint32_t mode = node.U32(plane_data::Mode);
+        plane->SetParts({.x = (mode & 1) != 0, .y = (mode & 2) != 0});
         for (const std::uint32_t child : node.children) {
             if (auto widget = Build(resource_->node(child), inits)) {
                 plane->AddChild(std::move(widget));
@@ -118,18 +150,28 @@ std::unique_ptr<PhWidget> View::Build(const Rco::Node& node, std::vector<Init>& 
         }
         return plane;
     }
+    if (node.type == Rco::TextBox) {
+        auto text = std::make_unique<PhText>(node, table);
+        auto words = GetText(node, plane_data::Texture);
+        if (!words) Log("view {}: {}", name_, words.error());
+        text->SetText(words.value_or(u""));
+        return text;
+    }
     Log("view {}: widget {} has unsupported type {:#x}", name_, node.name, node.type);
     return nullptr;
 }
 
-bool View::PageOpen(std::string_view name) {
+bool View::PageOpen(std::string_view name, int priority) {
     if (std::ranges::find(pages_, name, &OpenPage::name) != pages_.end()) return true;
     const Rco::Node* const page = resource_ ? resource_->Find(Rco::Page, name) : nullptr;
     if (!page) {
         Log("view {}: no page {}", name_, name);
         return false;
     }
-    OpenPage open{std::string(name), {}, nullptr};
+    OpenPage open{.name = std::string(name),
+                  .priority = priority < 0 ? priority_ : priority,
+                  .place = page->place,
+                  .serial = ++g_opened};
     std::vector<Init> inits;
     try {
         for (const std::uint32_t child : page->children) {
@@ -263,6 +305,18 @@ void View::Advance(float ms) {
                 resource_->node(playing_[i].animation->children[playing_[i].step++]);
             if (step.type == Rco::AnimationDelay && step.data.size() >= 4) {
                 playing_[i].wait_ms += std::bit_cast<float>(step.U32(0));
+            } else if (step.type == Rco::AnimationFade && step.data.size() >= 20 &&
+                       step.U16(0) == 0x409) {
+                // A widget, then the time, curve and opacity.
+                const auto target =
+                    std::ranges::find(resource_->nodes(), step.U32(4), &Rco::Node::place);
+                PhWidget* const widget =
+                    target == resource_->nodes().end() ? nullptr : FindWidget(target->name);
+                if (widget) {
+                    widget->FadeTo(std::bit_cast<float>(step.U32(16)),
+                                   std::bit_cast<float>(step.U32(8)), FrameClock::Current(),
+                                   static_cast<Curve>(step.U32(12)));
+                }
             } else if (step.type == Rco::AnimationEvent) {
                 Raise(resource_->EventName(step));
             }
@@ -281,9 +335,10 @@ std::expected<std::u16string, std::string> View::GetString(std::string_view name
     return text;
 }
 
-std::expected<std::u16string, std::string> View::GetText(const Rco::Node& node) const {
+std::expected<std::u16string, std::string> View::GetText(const Rco::Node& node,
+                                                         std::size_t offset) const {
     if (!resource_) return std::unexpected(std::format("{} has no resource", name_));
-    return resource_->TextOf(language_, node);
+    return resource_->TextOf(language_, node, offset);
 }
 
 void View::Load(ViewParam param, void (*loaded)(View&), void (*failed)()) {
@@ -331,6 +386,7 @@ std::unique_ptr<View> ViewTable::Create(const ViewParam& param) const {
     std::unique_ptr<View> view(new View);
     view->name_ = param.name;
     view->language_ = language_;
+    view->priority_ = param.priority;
     if (!param.module.empty()) {
         view->module_ = modules_.Load(param.module);
         if (!view->module_) return nullptr;
@@ -385,10 +441,16 @@ void ViewTable::Update(const FrameClock& clock) {
 }
 
 void ViewTable::Draw(DrawContext& context) const {
+    // 0x3577E4.
+    std::vector<const View::OpenPage*> pages;
     for (const auto& view : views_) {
-        for (const auto& page : view->pages_) {
-            for (const auto& widget : page.widgets) widget->Draw(context);
-        }
+        for (const auto& page : view->pages_) pages.push_back(&page);
+    }
+    std::ranges::sort(pages, {}, [](const View::OpenPage* page) {
+        return std::tuple(-page->priority, page->place, page->serial);
+    });
+    for (const View::OpenPage* const page : pages) {
+        for (const auto& widget : page->widgets) widget->Draw(context);
     }
 }
 

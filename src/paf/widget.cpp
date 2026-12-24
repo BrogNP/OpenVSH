@@ -133,8 +133,13 @@ void PhWidget::SetTimer(int id, float ms, std::function<void()> expired) {
 
 void PhWidget::UpdateTimers(const FrameClock& clock) {
     std::vector<std::function<void()>> due;
+    CollectExpired(clock.GetFrameTime() * 1000.0f, due);
+    for (const auto& expired : due) expired();
+}
+
+void PhWidget::CollectExpired(float ms, std::vector<std::function<void()>>& due) {
     for (auto timer = timers_.begin(); timer != timers_.end();) {
-        timer->second.left_ms -= clock.GetFrameTime() * 1000.0f;
+        timer->second.left_ms -= ms;
         if (timer->second.left_ms > 0.0f) {
             ++timer;
             continue;
@@ -142,7 +147,7 @@ void PhWidget::UpdateTimers(const FrameClock& clock) {
         due.push_back(std::move(timer->second.expired));
         timer = timers_.erase(timer);
     }
-    for (const auto& expired : due) expired();
+    for (const auto& child : children_) child->CollectExpired(ms, due);
 }
 
 void PhPlane::StartTextureAnimation(int frames, float frame_ms) {
@@ -154,6 +159,8 @@ void PhPlane::StartTextureAnimation(int frames, float frame_ms) {
 void PhPlane::Update(const FrameClock& clock) {
     offset.Update(clock);
     alpha.Update(clock);
+    angle.Update(clock);
+    size_.Update(clock);
     elapsed_ms_ += clock.GetFrameTime() * 1000.0f;
     UpdateChildren(clock);
 }
@@ -162,20 +169,32 @@ Vec3 PhPlane::Centre() const {
     const Vec3& from = position();
     const Vec3& by = offset.value();
     const int side = anchor_ & 0x0F;
-    const float edge = side == anchor::Right  ? -size_.x / 2
-                       : side == anchor::Left ? size_.x / 2
-                                              : 0.0f;
-    return {from.x + by.x + edge, from.y + by.y, from.z + by.z};
+    const float right = side == anchor::Right  ? -size().x / 2
+                        : side == anchor::Left ? size().x / 2
+                                               : 0.0f;
+    const int end = anchor_ & 0xF0;
+    const float up = end == anchor::Top      ? -size().y / 2
+                     : end == anchor::Bottom ? size().y / 2
+                                             : 0.0f;
+    return {from.x + by.x + right, from.y + by.y + up, from.z + by.z};
 }
 
 void PhPlane::DrawAt(DrawContext& context, const Vec3& at) const {
     if (alpha.value() <= 0.0f) return;
-    if (texture_) {
+    const float opacity = colour_[3] * alpha.value();
+    if (texture_ && opacity * context.alpha >= kMinAlpha) {
         const Vec3 centre = Centre();
+        const Vec3 where{at.x + centre.x, at.y + centre.y, at.z + centre.z};
+        const std::array colour{colour_[0], colour_[1], colour_[2], opacity};
         const float height = 1.0f / static_cast<float>(frames_);
-        DrawSprite(context, *texture_, {at.x + centre.x, at.y + centre.y, at.z + centre.z}, size_,
-                   {colour_[0], colour_[1], colour_[2], colour_[3] * alpha.value()},
-                   {0.0f, static_cast<float>(frame()) * height, 1.0f, height});
+        const std::array region{0.0f, static_cast<float>(frame()) * height, 1.0f, height};
+        if (subtract_) {
+            DrawSubtracted(context, *texture_, where, size(), colour_[0] * opacity, region);
+        } else if (parts_.x || parts_.y) {
+            DrawParts(context, *texture_, texture_size_, parts_, where, size(), colour);
+        } else {
+            DrawSprite(context, *texture_, where, size(), colour, region, angle.value());
+        }
     }
     if (children_.empty()) return;
     const Vec3& own = position();

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "paf/text.h"
 #include "paf/widget.h"
 
 #include <functional>
@@ -50,12 +51,7 @@ private:
         AnimatedValue scale{1.0f};
         bool was_selected = false;  // moves its shadow: see DrawAt
     };
-    struct Image {
-        gfx::TextureId text;
-        std::optional<gfx::TextureId> glow, shadow;
-        Vec3 centre, size;
-    };
-    static const Image* Draw(const std::u16string& text, float size);
+    static const TextSprite* Draw(const std::u16string& text, float size);
 
     void ChangeSelected(int index, const FrameClock& clock);  // 0x3D89EC
     void Highlight(bool on, const FrameClock& clock);         // 0x3D87C8

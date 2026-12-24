@@ -60,6 +60,7 @@ struct ViewParam {
     std::string module;    // firmware path; may be empty
     std::string resource;  // firmware path; may be empty
     int callbacks_interface = 1;
+    int priority = 100;  // of its pages: see View::PageOpen
 };
 
 // A named plugin instance: a module, its resources and its interfaces.
@@ -92,7 +93,8 @@ public:
     // A string in the system language.
     std::expected<std::u16string, std::string> GetString(std::string_view name) const;
     // The string that a node of the resource refers to. See Rco::TextOf.
-    std::expected<std::u16string, std::string> GetText(const Rco::Node& node) const;
+    std::expected<std::u16string, std::string> GetText(const Rco::Node& node,
+                                                       std::size_t offset = 0) const;
 
     // Plays a sound from the resource. 0x35DE60. Main thread.
     void PlaySound(std::string_view name, float volume = 1.0f);
@@ -104,7 +106,8 @@ public:
     // Builds a page's widgets from the resource, raises the events it names, and
     // focuses its list if it is one of its own. False, with the reason logged,
     // if it has no such page. Opening an open page does nothing. Main thread.
-    bool PageOpen(std::string_view name);
+    // Pages with a lower priority lie on top; -1 takes the view's own. 0x364CE8.
+    bool PageOpen(std::string_view name, int priority = -1);
     // Gives an open page the focus and raises its onActivate. 0x364808.
     void PageActivate(std::string_view name);
     // The first widget of an open page, or null. 0x36474C.
@@ -115,8 +118,8 @@ public:
 
     // The table must outlive the view.
     void SetEvents(std::span<const ViewEvent> events) { events_ = events; }
-    // Starts an animation from the resource. Only its delays and events do
-    // anything: no widget that the others move exists yet. Main thread.
+    // Starts an animation from the resource. Only its delays, fades and events do
+    // anything. Main thread.
     bool PlayAnimation(std::string_view name);
 
     // How a plugin reports to whoever loaded it. vsh.elf: paf_0x728BFDFC.
@@ -137,6 +140,9 @@ private:
         std::string name;
         std::vector<std::unique_ptr<PhWidget>> widgets;
         PhWidget* focus = nullptr;  // its list, if any
+        int priority = 0;
+        std::uint32_t place = 0;  // in the resource
+        unsigned serial = 0;      // when it was opened
     };
     std::vector<OpenPage> pages_;
     struct Init {
@@ -152,6 +158,14 @@ private:
         float wait_ms;
     };
     void Advance(float ms);
+    struct LoadedTexture {
+        gfx::TextureId id;
+        Vec3 size;
+    };
+    // The renderer's copy of a texture in the resource, kept with the view.
+    std::optional<LoadedTexture> TextureFor(const Rco::Node& node);
+    std::map<std::string, std::optional<LoadedTexture>, std::less<>> textures_;
+    int priority_ = 0;
     std::vector<Playing> playing_;
     std::span<const ViewEvent> events_;
     std::function<void(int)> listener_;

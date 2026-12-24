@@ -76,7 +76,7 @@ struct TreeReader {
         const auto index = static_cast<std::uint32_t>(nodes.size());
         const Bytes data = Slice(image, at + kNodeSize, data_end - at - kNodeSize);
         nodes.push_back({Read16(image, at), Label(Read32(image, at + 4)),
-                         {data.begin(), data.end()}, {}});
+                         {data.begin(), data.end()}, {}, static_cast<std::uint32_t>(at)});
 
         std::size_t child = first_child;
         for (std::uint32_t i = 0; i < child_count; ++i) {
@@ -216,9 +216,10 @@ std::expected<std::u16string, std::string> Rco::Text(std::uint16_t language,
 
 // A reference of kind 0x401, then the string's place in the table.
 std::expected<std::u16string, std::string> Rco::TextOf(std::uint16_t language,
-                                                       const Node& node) const {
-    if (node.data.size() < 8 || node.U16(0) != 0x401) return {};
-    return TextAt(language, {}, node.U32(4));
+                                                       const Node& node,
+                                                       std::size_t offset) const {
+    if (node.data.size() < offset + 8 || node.U16(offset) != 0x401) return {};
+    return TextAt(language, {}, node.U32(offset + 4));
 }
 
 // By name, or by place if there is no name.
@@ -260,6 +261,12 @@ std::expected<std::u16string, std::string> Rco::TextAt(std::uint16_t language,
                                         : std::format("no text named {}", name));
 } catch (const std::exception& error) {
     return std::unexpected(std::string(error.what()));
+}
+
+const Rco::Node* Rco::TextureOf(const Node& node, std::size_t offset) const {
+    if (node.data.size() < offset + 8 || node.U16(offset) != 0x402) return nullptr;
+    const auto found = std::ranges::find(nodes_, node.U32(offset + 4), &Node::place);
+    return found == nodes_.end() || found->type != Texture ? nullptr : &*found;
 }
 
 // A reference is a kind, 0x400 for an event, then an offset.

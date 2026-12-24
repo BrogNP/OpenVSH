@@ -1,4 +1,4 @@
-// xmb_plugin.sprx: owns the XMB page. Only the category bar exists so far;
+// xmb_plugin.sprx: owns the XMB pages, with the category bar and the status strip.
 // explore_plugin and category_setting_plugin fill it.
 #include "category_setting_plugin/interface.h"
 #include "custom_render_plugin/interface.h"
@@ -10,6 +10,7 @@
 #include "paf/timer.h"
 #include "paf/view.h"
 #include "paf/xm_bar.h"
+#include "xmb_plugin/indicator.h"
 #include "xmb_plugin/interface.h"
 
 #include <algorithm>
@@ -113,6 +114,11 @@ void SetLabels(paf::View& explore) {
     }
 }
 
+// Part of 0x2838. The strip hides under the option menu (bits 0x30).
+void ShowIndicator() {
+    xmb::indicator::Show((g_state & xmb::kVisibility) != 0 && (g_state & 0x30) == 0, kMoveMs);
+}
+
 // 0x2838. Only the depth of submenus can change so far.
 void SetState(unsigned value, unsigned mask) {
     paf::PhXmBar* const bar = Bar();
@@ -133,6 +139,7 @@ void SetState(unsigned value, unsigned mask) {
     if (settings && (before & xmb::kDepth) == 0) settings->release_labels();
     bar->SetDepth(depth, kMoveMs, paf::FrameClock::Current());
     g_state = now;
+    ShowIndicator();
     if (settings && bar->list_name(bar->current()) == "list_sysconf") {
         settings->on_state(kMoveMs, now, mask);
     }
@@ -142,12 +149,14 @@ void Show() {
     if (!g_view->PageOpen("page_xmb")) return;
     paf::PhXmBar* const bar = Bar();
     if (!bar) return;
+    xmb::indicator::Open(*g_view);
     RemoveCategories(*bar);
     // Hidden when the page is made (0x5A0C), shown when it becomes active (0x66F8
     // and 0x2838).
     bar->HideFade(0.0f, paf::FrameClock::Current());
     bar->ShowFade(kFadeMs * 1.2f, paf::FrameClock::Current());
     g_state = xmb::kShown;
+    ShowIndicator();
     SetIcons(*bar);
     bar->on_cursor_move = [bar](int now, int before) {
         // 0xA3E8.
@@ -187,7 +196,7 @@ void Command(int command) {
             Show();
             break;
         case xmb::kReturn:
-            SetState(xmb::kShown, xmb::kDepth | 0x1C0);
+            SetState(xmb::kShown, xmb::kDepth | xmb::kVisibility);
             if (paf::PhXmBar* const bar = Bar()) bar->SetFocus();
             break;
         case xmb::kReportFocus:  // nothing listens yet
@@ -204,11 +213,12 @@ xmb::Interface g_xmb{
 struct Module {
     int id;
     const char* name;
+    int priority = 100;  // of its pages, set by functions from 0x14A1C on
 };
 constexpr Module kModules[] = {
-    {xmb::kSysconf, "sysconf_plugin"},
-    {xmb::kNetconf, "netconf_plugin"},
-    {xmb::kSoftwareUpdate, "software_update_plugin"},
+    {xmb::kSysconf, "sysconf_plugin", 0x31},
+    {xmb::kNetconf, "netconf_plugin", 0x32},
+    {xmb::kSoftwareUpdate, "software_update_plugin", 0x62},
     {xmb::kEdy, "edy_plugin"},
 };
 
@@ -241,7 +251,8 @@ xmb::ModuleInterface g_modules{
             const std::string name = module->name;
             paf::View::Load({.name = name,
                              .module = "/dev_flash/vsh/module/" + name + ".sprx",
-                             .resource = "/dev_flash/vsh/resource/" + name + ".rco"},
+                             .resource = "/dev_flash/vsh/resource/" + name + ".rco",
+                             .priority = module->priority},
                             [](paf::View&) { FinishRequest(true); },
                             [] { FinishRequest(false); });
         },

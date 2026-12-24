@@ -1,14 +1,14 @@
 #include "platform/window.h"
 
 #include "paf/key_repeat.h"
+#include "platform/win32/gamepad.h"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
-#include <xinput.h>
 
-#include <chrono>
 #include <filesystem>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -22,15 +22,6 @@ constexpr std::pair<int, std::uint32_t> kKeys[] = {
     {VK_UP, pad::Up},         {VK_DOWN, pad::Down},   {VK_LEFT, pad::Left},
     {VK_RIGHT, pad::Right},   {VK_RETURN, pad::Cross}, {VK_BACK, pad::Circle},
     {VK_ESCAPE, pad::Circle}, {VK_TAB, pad::Triangle}, {VK_SPACE, pad::Square},
-};
-constexpr std::pair<int, std::uint32_t> kPad[] = {
-    {XINPUT_GAMEPAD_DPAD_UP, pad::Up},       {XINPUT_GAMEPAD_DPAD_DOWN, pad::Down},
-    {XINPUT_GAMEPAD_DPAD_LEFT, pad::Left},   {XINPUT_GAMEPAD_DPAD_RIGHT, pad::Right},
-    {XINPUT_GAMEPAD_A, pad::Cross},          {XINPUT_GAMEPAD_B, pad::Circle},
-    {XINPUT_GAMEPAD_X, pad::Square},         {XINPUT_GAMEPAD_Y, pad::Triangle},
-    {XINPUT_GAMEPAD_START, pad::Start},      {XINPUT_GAMEPAD_BACK, pad::Select},
-    {XINPUT_GAMEPAD_LEFT_SHOULDER, pad::L1}, {XINPUT_GAMEPAD_RIGHT_SHOULDER, pad::R1},
-    {XINPUT_GAMEPAD_LEFT_THUMB, pad::L3},    {XINPUT_GAMEPAD_RIGHT_THUMB, pad::R3},
 };
 
 class Win32Window final : public Window {
@@ -53,6 +44,7 @@ public:
                                   rect.right - rect.left, rect.bottom - rect.top, nullptr, nullptr,
                                   instance, this);
         if (!window_) throw std::runtime_error("cannot create the window");
+        gamepads_.emplace(window_);
         ShowWindow(window_, SW_SHOW);
     }
     ~Win32Window() override {
@@ -75,35 +67,20 @@ public:
     }
 
     std::uint32_t Buttons() override {
-        if (GetForegroundWindow() != window_) return 0;
+        if (GetForegroundWindow() != window_) {
+            gamepads_->Reset();
+            return 0;
+        }
         std::uint32_t buttons = 0;
         for (const auto& [key, bit] : kKeys) {
             if (GetAsyncKeyState(key) & 0x8000) buttons |= bit;
         }
-        return buttons | GamepadButtons();
+        return buttons | gamepads_->Buttons();
     }
 
     void* native_handle() const override { return window_; }
 
 private:
-    std::uint32_t GamepadButtons() {
-        // Polling an empty XInput slot is slow, so retry once a second.
-        const auto now = std::chrono::steady_clock::now();
-        if (now < next_gamepad_poll_) return 0;
-        XINPUT_STATE state{};
-        if (XInputGetState(0, &state) != ERROR_SUCCESS) {
-            next_gamepad_poll_ = now + std::chrono::seconds(1);
-            return 0;
-        }
-        std::uint32_t buttons = 0;
-        for (const auto& [button, bit] : kPad) {
-            if (state.Gamepad.wButtons & button) buttons |= bit;
-        }
-        if (state.Gamepad.bLeftTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD) buttons |= pad::L2;
-        if (state.Gamepad.bRightTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD) buttons |= pad::R2;
-        return buttons;
-    }
-
     static LRESULT CALLBACK Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
         if (message == WM_NCCREATE) {
             const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lparam);
@@ -115,12 +92,19 @@ private:
             self->closed_ = true;
             return 0;
         }
+        if (self && self->gamepads_) {
+            if (message == WM_INPUT) {
+                self->gamepads_->OnInput(reinterpret_cast<HRAWINPUT>(lparam));
+            } else if (message == WM_INPUT_DEVICE_CHANGE) {
+                self->gamepads_->OnDeviceChange(wparam, reinterpret_cast<HANDLE>(lparam));
+            }
+        }
         return DefWindowProcW(window, message, wparam, lparam);
     }
 
     HWND window_ = nullptr;
     bool closed_ = false;
-    std::chrono::steady_clock::time_point next_gamepad_poll_{};
+    std::optional<Gamepads> gamepads_;
 };
 
 }  // namespace

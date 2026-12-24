@@ -63,9 +63,12 @@ The glow behind a focused row's title is a second image, made from the coverage 
 
 The rectangle has the same centre as the line's image and is 47 pixels wider and taller (`0x3953D4`). It cuts 1.5 / width from the left and right of the texture (`0x394ECC`). It is white, with normal alpha blending. Its opacity is strength (style `0x43`) × the text's opacity, and below 0.03 it is not drawn. When it glows is in [widgets.md](widgets.md).
 
+## Shadow
+
+Menu lists draw a shadow below their text. It is made like the glow (`0x3943A4`), also at half size, but with 11 weights instead of 25 and no gain. Its rectangle is 17 pixels wider and taller than the line's image, with the same 1.5 / width cut. The colour is grey `0x40`, and it is subtracted from the picture (blend `0xB`). Ported as `MakeTextShadow` in `src/paf/font.cpp`. Its offsets are in [widgets.md](widgets.md).
+
 Not done: the fade at the ends of clipped text, which needs scrolling titles.
 
 ## Not done
 
-- The language is fixed to US English until the registry exists.
-- Theme fonts (families 3 to 5), the Chinese fonts, shadows, wrapping for text that is not left aligned.
+- Theme fonts (families 3 to 5), the Chinese fonts, wrapping for text that is not left aligned.

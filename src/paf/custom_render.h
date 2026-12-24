@@ -16,6 +16,8 @@ struct DrawContext {
     gfx::DrawList& list;
     std::uint32_t width, height;  // of the output, in pixels
     gfx::PipelineId sprite;       // see gfx::Renderer::SpritePipeline
+    gfx::PipelineId subtract;     // see gfx::Renderer::SubtractPipeline
+    float alpha = 1.0f;           // of the widgets above the one being drawn
 };
 
 // The camera looks at the plane z = 0 from 2.5 screen heights away and shows it at
@@ -29,6 +31,11 @@ inline float DepthScale(float z) { return kCameraDistance / (kCameraDistance - z
 PAF_API void DrawSprite(DrawContext& context, gfx::TextureId texture, const Vec3& centre,
                         const Vec3& size, const std::array<float, 4>& colour,
                         const std::array<float, 4>& region = {0.0f, 0.0f, 1.0f, 1.0f});
+
+// Darkens what is there by an image in one shade of grey. This is what the firmware's
+// blend 0xB comes to: d - s * (1 - d) - d * s = d - s. 0x36EB30.
+PAF_API void DrawSubtracted(DrawContext& context, gfx::TextureId texture, const Vec3& centre,
+                            const Vec3& size, float grey, const std::array<float, 4>& region);
 
 // Hands an image to the renderer. Empty if there is none, as in the tests.
 using TextureFactory = gfx::TextureId (*)(const gfx::Image&);

@@ -1,5 +1,6 @@
 #include "paf/widget.h"
 
+#include <algorithm>
 #include <bit>
 #include <utility>
 
@@ -50,10 +51,11 @@ void AnimatedPosition::Set(const Vec3& value) {
     timer_.reset();
 }
 
-void AnimatedPosition::MoveTo(const Vec3& target, float duration_ms, const FrameClock& clock) {
+void AnimatedPosition::MoveTo(const Vec3& target, float duration_ms, const FrameClock& clock,
+                              Curve curve) {
     from_ = value_;
     target_ = target;
-    timer_.emplace(clock, duration_ms, 0.0f, Curve::Damp);
+    timer_.emplace(clock, duration_ms, 0.0f, curve);
 }
 
 void AnimatedPosition::Update(const FrameClock& clock) {
@@ -95,7 +97,13 @@ PhWidget::~PhWidget() {
 }
 
 PhWidget* PhWidget::Focused() { return g_focused; }
-void PhWidget::SetFocus() { g_focused = this; }
+
+void PhWidget::SetFocus() {
+    if (g_focused == this) return;
+    PhWidget* const before = std::exchange(g_focused, this);
+    if (before) before->OnFocusOut();
+    OnFocusIn();
+}
 
 PhWidget& PhWidget::AddChild(std::unique_ptr<PhWidget> child) {
     return *children_.emplace_back(std::move(child));
@@ -103,6 +111,20 @@ PhWidget& PhWidget::AddChild(std::unique_ptr<PhWidget> child) {
 
 void PhWidget::UpdateChildren(const FrameClock& clock) {
     for (const auto& child : children_) child->Update(clock);
+}
+
+PhWidget* PhWidget::Find(std::string_view name) {
+    if (name_ == name) return this;
+    for (const auto& child : children_) {
+        if (PhWidget* const found = child->Find(name)) return found;
+    }
+    return nullptr;
+}
+
+bool PhWidget::Contains(const PhWidget* widget) const {
+    return this == widget || std::ranges::any_of(children_, [&](const auto& child) {
+               return child->Contains(widget);
+           });
 }
 
 void PhWidget::SetTimer(int id, float ms, std::function<void()> expired) {
@@ -133,22 +155,36 @@ void PhPlane::Update(const FrameClock& clock) {
     offset.Update(clock);
     alpha.Update(clock);
     elapsed_ms_ += clock.GetFrameTime() * 1000.0f;
+    UpdateChildren(clock);
 }
 
 Vec3 PhPlane::Centre() const {
     const Vec3& from = position();
     const Vec3& by = offset.value();
-    const float edge = anchor_ == anchor::Right ? -size_.x / 2 : 0.0f;
+    const int side = anchor_ & 0x0F;
+    const float edge = side == anchor::Right  ? -size_.x / 2
+                       : side == anchor::Left ? size_.x / 2
+                                              : 0.0f;
     return {from.x + by.x + edge, from.y + by.y, from.z + by.z};
 }
 
 void PhPlane::DrawAt(DrawContext& context, const Vec3& at) const {
-    if (!texture_ || alpha.value() <= 0.0f) return;
-    const Vec3 centre = Centre();
-    const float height = 1.0f / static_cast<float>(frames_);
-    DrawSprite(context, *texture_, {at.x + centre.x, at.y + centre.y, at.z + centre.z}, size_,
-               {1.0f, 1.0f, 1.0f, alpha.value()},
-               {0.0f, static_cast<float>(frame()) * height, 1.0f, height});
+    if (alpha.value() <= 0.0f) return;
+    if (texture_) {
+        const Vec3 centre = Centre();
+        const float height = 1.0f / static_cast<float>(frames_);
+        DrawSprite(context, *texture_, {at.x + centre.x, at.y + centre.y, at.z + centre.z}, size_,
+                   {colour_[0], colour_[1], colour_[2], colour_[3] * alpha.value()},
+                   {0.0f, static_cast<float>(frame()) * height, 1.0f, height});
+    }
+    if (children_.empty()) return;
+    const Vec3& own = position();
+    const Vec3& by = offset.value();
+    const float above = std::exchange(context.alpha, context.alpha * alpha.value());
+    for (const auto& child : children_) {
+        child->DrawAt(context, {at.x + own.x + by.x, at.y + own.y + by.y, at.z + own.z + by.z});
+    }
+    context.alpha = above;
 }
 
 }  // namespace paf

@@ -29,10 +29,7 @@ constexpr float kUnfocusedTextAlpha = 0.45f;
 
 constexpr float kMinTextAlpha = 0.03f;  // 0x68E6FC
 
-// The glow: 0x39D8B4 for the pulse, 0x3943A4 and 0x3953D4 for the rectangle.
-constexpr float kGlowMs = 600.0f;  // from dimmest to brightest
-constexpr float kGlowDimmest = 0.30f;
-constexpr float kGlowRange = 0.38f;
+// The rectangle of the glow: 0x3943A4 and 0x3953D4.
 constexpr float kGlowMargin = 47.0f;  // wider and taller than the text's image
 constexpr float kGlowInset = 1.5f;    // cut from each side of the texture
 
@@ -114,8 +111,13 @@ void PhXmItem::SetUnfocusedAlpha(Text which, float alpha) {
     if (!timer_) now_ = Target();
 }
 
+void PhXmItem::SetFocusedAlpha(Text which, float alpha) {
+    focused_alpha_[static_cast<int>(which)] = alpha;
+    if (!timer_) now_ = Target();
+}
+
 PhXmItem::State PhXmItem::Target() const {
-    State state{1.0f, {1.0f, 1.0f, 1.0f, 1.0f}};
+    State state{1.0f, focused_ ? focused_alpha_ : std::array{1.0f, 1.0f, 1.0f, 1.0f}};
     if (focused_) return state;
     state.scale = kUnfocusedScale;
     for (const Text which : {Text::Title, Text::Description, Text::Value}) {
@@ -178,7 +180,8 @@ void PhXmItem::Update(const FrameClock& clock) {
     }
 }
 
-void PhXmItem::Draw(DrawContext& context, const Vec3& at, float alpha, float label_alpha) const {
+void PhXmItem::Draw(DrawContext& context, const Vec3& at, float alpha,
+                    const TextAlphas& texts) const {
     // Stored as a byte when set (0x36EE64) and again when drawn (0x36DF30).
     const float icon_alpha = ToByteAndBack(ToByteAndBack(icon_alpha_) * alpha);
     if (icon_alpha > 0.0f) {
@@ -189,8 +192,7 @@ void PhXmItem::Draw(DrawContext& context, const Vec3& at, float alpha, float lab
         }
     }
     for (std::size_t i = 0; i < lines_.size(); ++i) {
-        const float shown = i == static_cast<std::size_t>(Text::Explanation) ? 1.0f : label_alpha;
-        const float text_alpha = ToByteAndBack(ToByteAndBack(now_.text[i]) * alpha * shown);
+        const float text_alpha = ToByteAndBack(ToByteAndBack(now_.text[i]) * alpha * texts[i]);
         if (text_alpha < kMinTextAlpha) continue;
         for (const Line& line : lines_[i]) {
             const Vec3 centre{at.x + text_x_[i] + line.centre.x, at.y + text_y_[i] + line.centre.y,
@@ -344,8 +346,9 @@ void PhXmList::OnKeycode(const KeyEvent& event, const FrameClock& clock) {
             repeats_ = 0;
             if (keys) keys->Set(KeyRepeat::kDefaultDelayMs, KeyRepeat::kDefaultIntervalMs);
         }
-        if (event.pressed && event.code == Keycode::Decide && count_ > 0 && on_push) {
-            on_push(event.repeat);
+        if (event.pressed && event.code == Keycode::Decide && count_ > 0) {
+            if (!event.repeat && on_push_sound) on_push_sound();
+            if (on_push) on_push(event.repeat);
         }
         return;
     }
@@ -402,6 +405,20 @@ void PhXmList::SetLabelAlpha(float alpha, float duration_ms, const FrameClock& c
     label_alpha_.MoveTo(alpha, duration_ms, clock);
 }
 
+void PhXmList::SetOtherLabelAlpha(float alpha, float duration_ms, const FrameClock& clock) {
+    other_label_alpha_.MoveTo(alpha, duration_ms, clock);
+}
+
+void PhXmList::SetValueLabelAlpha(float alpha, float duration_ms, const FrameClock& clock) {
+    value_label_alpha_.MoveTo(alpha, duration_ms, clock);
+}
+
+PhXmItem::TextAlphas PhXmList::TextAlphas(int index) const {
+    const float all = LabelAlpha();
+    return {all * (index == current_ ? 1.0f : other_label_alpha_.value()), all,
+            all * value_label_alpha_.value(), 1.0f};
+}
+
 void PhXmList::MoveOtherItems(float x, float z, float duration_ms, const FrameClock& clock) {
     for (auto& [index, item] : items_) {
         if (index != current_) item.position.MoveTo({x, RestingY(index), z}, duration_ms, clock);
@@ -411,7 +428,8 @@ void PhXmList::MoveOtherItems(float x, float z, float duration_ms, const FrameCl
 void PhXmList::Update(const FrameClock& clock) {
     origin_.Update(clock);
     for (auto& [index, item] : items_) item.Update(clock);
-    for (AnimatedValue* value : {&alpha_, &focus_item_alpha_, &other_item_alpha_, &label_alpha_}) {
+    for (AnimatedValue* value : {&alpha_, &focus_item_alpha_, &other_item_alpha_, &label_alpha_,
+                                 &other_label_alpha_, &value_label_alpha_}) {
         value->Update(clock);
     }
     UpdateChildren(clock);
@@ -441,7 +459,7 @@ void PhXmList::DrawAt(DrawContext& context, const Vec3& at) const {
         for (const auto& [index, item] : items_) {
             const Vec3 offset = ItemPosition(index);
             item.Draw(context, {from.x + offset.x, from.y + offset.y, from.z + offset.z},
-                      alpha() * ItemAlpha(index), LabelAlpha());
+                      alpha() * ItemAlpha(index), TextAlphas(index));
         }
     }
     for (const auto& child : children_) child->DrawAt(context, from);

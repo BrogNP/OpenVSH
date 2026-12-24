@@ -98,6 +98,35 @@ Rows can be set all at once (`SetItemNum` `0x3B0FE4`, `Redraw` `0x3B0EEC`), or a
 
 `SetArrowAlpha(0)` hides the arrow in categories. Not done: titles that scroll when too long (`vsh::ScrollText`), the third text line, and the scrollbar shown during fast scrolling (explore `0x69FB0`, `0x6C278`).
 
+## Menu lists
+
+The list in the side panel is a `PhMenuList`. Ported in `src/paf/menu_list.cpp`. In the resource it is a node of type `0x809`, inside a plane (`0x802`), with items of type `0x80A` whose text is at `0x00`:
+
+| Offset | Meaning |
+|---|---|
+| `0x58` | Visible rows |
+| `0x60`, `0x64` | Position of the selected row, selected row |
+| `0x68`, `0x6C` | Distance between rows, and its layout id |
+| `0x70`, `0x74` | Layout ids |
+| `0x38`, `0x80`, `0x88` | `onInit`, `onPush`, `onCursorMove` |
+
+The side panel's list, at 1080 lines:
+
+| | Id | Value |
+|---|---|---|
+| Distance between rows | `grid[0x4B7]` | 40 |
+| Text size | `grid[0x14]` | 23 |
+| Visible rows | `grid[0x37F]` | 21 |
+| Selected row, once the list scrolls | `grid[0x380]` | 9 |
+
+- With *n* visible rows, the baseline of row *i* is at ((*n* - 1) × distance - *h*) / 2 + (first - *i*) × distance, where *h* is the font's ascent × size × 0.8.
+- Scrolling takes 200 ms with curve 5. The list does not wrap.
+- The selected row is white (1.0) and grows to 1.06 over 100 ms with curve 5. It glows as rows in the XMB do. The others are 0.9 (`0x3DA0E0`).
+- A row's shadow is at (3, -3). Once the row has been deselected it is at (4, -5). How it is drawn is in [text.md](text.md).
+- Keys are handled at `0x3DB534`. Up and Down raise `0x80008`, for the sound, before the move. Deciding raises `0x80007`, for the sound, then `0x80004`. Holding the button does not decide again.
+
+Not done: long texts that scroll, disabled rows and the scrollbar.
+
 ## Category icons
 
 Drawn by `custom_render_plugin`: see [icons.md](icons.md).

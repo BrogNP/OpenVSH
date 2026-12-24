@@ -14,7 +14,9 @@
 #include "platform/local_time.h"
 #include "platform/path_resolver.h"
 #include "platform/window.h"
+#include "vsh/option_menu.h"
 #include "vsh/startup.h"
+#include "xsetting/settings.h"
 
 #include <charconv>
 #include <chrono>
@@ -103,10 +105,6 @@ Options ParseOptions(int argc, char** argv, const std::filesystem::path& program
     return options;
 }
 
-// CELL_SYSUTIL_LANG_ENGLISH_US. The console takes this from its registry, which
-// first-time setup writes; neither exists here yet.
-constexpr std::uint16_t kLanguage = 1;
-
 // Every address and constant in this project comes from 4.93.
 void CheckFirmware(const platform::PathResolver& resolver) {
     const auto path = resolver.Resource("/dev_flash/vsh/etc/version.txt");
@@ -164,6 +162,8 @@ int Run(const Options& options, const std::filesystem::path& program_folder) {
     const platform::PathResolver resolver(options.firmware, program_folder);
     CheckFirmware(resolver);
     platform::PathResolver::SetCurrent(&resolver);
+    xsetting::Settings settings(*resolver.Writable("/dev_flash2/etc"));
+    xsetting::Settings::SetCurrent(&settings);
     const paf::LayoutTable layout = LoadLayout(resolver, "1080");
     paf::LayoutTable::SetCurrent(&layout);
 
@@ -182,13 +182,15 @@ int Run(const Options& options, const std::filesystem::path& program_folder) {
     paf::FrameClock clock;
     paf::FrameClock::SetCurrent(&clock);
     paf::KeyRepeat keys;
-    // Another registry setting, which outside Asia makes Cross decide.
-    keys.SetKeyAssign(paf::KeyRepeat::KeyAssign::CrossDecides);
+    using KeyAssign = paf::KeyRepeat::KeyAssign;
+    keys.SetKeyAssign(settings.CrossDecides() ? KeyAssign::CrossDecides
+                                              : KeyAssign::CircleDecides);
     paf::KeyRepeat::SetCurrent(&keys);
 
     // Outlives the views, which play through it, and ends before what it calls.
     paf::SoundOutput sound;
     paf::SoundOutput::SetCurrent(&sound);
+    if (!settings.SoundEffect()) sound.Enable(false);  // 0xD3D70
     std::ofstream recording;
     if (!options.sound_file.empty()) recording.open(options.sound_file, std::ios::binary);
     const auto speakers = platform::AudioOutput::Create();
@@ -204,7 +206,9 @@ int Run(const Options& options, const std::filesystem::path& program_folder) {
     // Order matters: views use modules, and running jobs use both.
     paf::ModuleTable modules(resolver);
     paf::JobQueue jobs;
-    paf::ViewTable views(modules, resolver, jobs, kLanguage);
+    // CELL_SYSUTIL_LANG_ENGLISH_US if it cannot be read, the default of the region.
+    const auto language = settings.GetInt(xsetting::Id::Language).value_or(1);
+    paf::ViewTable views(modules, resolver, jobs, static_cast<std::uint16_t>(language));
     vsh::Startup startup(views, jobs, options.boot_sequence);
     startup.Begin();
 
@@ -224,12 +228,13 @@ int Run(const Options& options, const std::filesystem::path& program_folder) {
             paf::View::DispatchKey(event, clock);
         }
         views.Update(clock);
+        vsh::OptionMenu::Update(clock);
         const auto markers =
             options.show_layout ? LayoutMarkers() : std::vector<gfx::Marker>{};
         gfx::DrawList draws;
         const platform::Extent output = window->size();
         paf::DrawContext context{draws, output.width, output.height,
-                                 renderer.SpritePipeline()};
+                                 renderer.SpritePipeline(), renderer.SubtractPipeline()};
         if (const paf::CustomRender render = paf::GetCustomRender()) render(context);
         views.Draw(context);
         if (!renderer.Frame(markers, draws)) std::this_thread::sleep_for(std::chrono::milliseconds(16));

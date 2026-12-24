@@ -9,13 +9,22 @@ namespace {
 // 0x6DB4. The firmware also shows or hides two widgets of its own here.
 void ShowBackground(float ms, bool show) { custom_render::FadeBackground(ms, show); }
 
-basic_plugins::SystemInterface g_system{.show_background = ShowBackground};
+basic_plugins::Colour g_colour{0.32f, 0.36f, 0.37f, 1.0f};  // 0x4FDFC, set at 0x47A0
+
+basic_plugins::SystemInterface g_system{
+    .colour = [] { return g_colour; },
+    .set_colour = [](const basic_plugins::Colour& colour) { g_colour = colour; },
+    .show_background = ShowBackground};
 
 void Init(paf::View* view) { view->SetInterface(basic_plugins::kSystemInterface, &g_system); }
 
 // 0x6ED4 sets the other default sounds too, which nothing here uses yet.
 void Start(paf::View* view) {
-    paf::View::SetDefaultSound(paf::DefaultSound::CategoryMove, view->name(), "snd_cursor");
+    using enum paf::DefaultSound;
+    paf::View::SetDefaultSound(CategoryMove, view->name(), "snd_cursor");
+    paf::View::SetDefaultSound(ListPush, view->name(), "snd_decide");
+    paf::View::SetDefaultSound(MenuPush, view->name(), "snd_decide");
+    paf::View::SetDefaultSound(MenuMove, view->name(), "snd_cursor");
 }
 
 paf::ViewCallbacks g_system_callbacks{

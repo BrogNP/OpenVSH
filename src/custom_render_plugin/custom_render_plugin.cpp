@@ -1,8 +1,10 @@
 // custom_render_plugin.sprx: icons, the wave and boot effects.
+#include "basic_plugins/interface.h"
 #include "custom_render_plugin/icon_renderer.h"
 #include "custom_render_plugin/interface.h"
 #include "paf/custom_render.h"
 #include "custom_render_plugin/scene_renderer.h"
+#include "custom_render_plugin/system_colour.h"
 #include "paf/log.h"
 #include "paf/sound.h"
 #include "paf_ext/interface.h"
@@ -180,7 +182,11 @@ Interface g_interface{.set_icon = SetIcon,
 
 void Render(paf::DrawContext& context) {
     const float seconds = paf::FrameClock::Current().GetFrameTime();
-    if (g_scene) g_scene->Draw(context, seconds, platform::LocalTime());
+    const std::tm now = platform::LocalTime();
+    if (const auto* const system = basic_plugins::System()) {
+        system->set_colour(SystemColourAt(now));
+    }
+    if (g_scene) g_scene->Draw(context, seconds, now);
     DrawBootLogo(context, seconds);
     if (g_icons) g_icons->BeginFrame();
 }

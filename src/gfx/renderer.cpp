@@ -93,7 +93,7 @@ struct Renderer::Impl {
     VkPipelineLayout pipeline_layout = VK_NULL_HANDLE;
     std::vector<Texture> textures;
     std::vector<VkPipeline> pipelines;
-    PipelineId sprite{};
+    PipelineId sprite{}, subtract{};
     bool stale = true;
 
     explicit Impl(platform::Window& w) : window(w) {}
@@ -550,6 +550,10 @@ struct Renderer::Impl {
         blend.blendEnable = mode != Blend::None;
         blend.srcColorBlendFactor = blend.srcAlphaBlendFactor = from;
         blend.dstColorBlendFactor = blend.dstAlphaBlendFactor = onto;
+        if (mode == Blend::Subtract) {
+            blend.colorBlendOp = VK_BLEND_OP_REVERSE_SUBTRACT;
+            blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+        }
         blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                                VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
         VkPipelineColorBlendStateCreateInfo blending{
@@ -932,6 +936,8 @@ struct Renderer::Impl {
 Renderer::Renderer(platform::Window& window) : impl_(std::make_unique<Impl>(window)) {
     impl_->Initialise();
     impl_->sprite = impl_->CreatePipeline(sprite_vert, sprite_frag, Blend::Alpha, Format::Bgra8);
+    impl_->subtract =
+        impl_->CreatePipeline(sprite_vert, sprite_frag, Blend::Subtract, Format::Bgra8);
     g_current = this;
 }
 Renderer::~Renderer() { g_current = nullptr; }
@@ -957,6 +963,7 @@ PipelineId Renderer::CreatePipeline(std::span<const std::uint32_t> vertex,
 }
 
 PipelineId Renderer::SpritePipeline() const { return impl_->sprite; }
+PipelineId Renderer::SubtractPipeline() const { return impl_->subtract; }
 
 bool Renderer::Frame(std::span<const Marker> markers, const DrawList& draws) {
     return impl_->DrawFrame(markers, draws);

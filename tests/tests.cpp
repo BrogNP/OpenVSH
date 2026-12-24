@@ -6,6 +6,7 @@
 #include "custom_render_plugin/particles.h"
 #include "custom_render_plugin/scene.h"
 #include "custom_render_plugin/scene_tables.h"
+#include "custom_render_plugin/system_colour.h"
 #include "custom_render_plugin/wave.h"
 #include "cxml/qrc.h"
 #include "explore_plugin/category.h"
@@ -14,6 +15,7 @@
 #include "paf/job.h"
 #include "paf/key_repeat.h"
 #include "paf/layout_table.h"
+#include "paf/menu_list.h"
 #include "paf/module.h"
 #include "paf/png.h"
 #include "paf/rco.h"
@@ -28,6 +30,8 @@
 #include "sysconf_plugin/setting_page.h"
 #include "sysconf_plugin/sound_config.h"
 #include "xmbml/xmbml.h"
+#include "xmw/registry.h"
+#include "xsetting/settings.h"
 
 #include <algorithm>
 #include <chrono>
@@ -145,6 +149,8 @@ void TestPlane() {
     const paf::FrameClock clock;
     paf::PhPlane plane("arrow");
     plane.SetSize({30.0f, 30.0f, 0.0f});
+    plane.SetAnchor(paf::anchor::Left);
+    EXPECT(plane.Centre().x == 15.0f);
     plane.SetAnchor(paf::anchor::Right);
     EXPECT(plane.Centre().x == -15.0f);
     plane.offset.MoveTo({-104.8f, 0.0f, 0.0f}, 120.0f, clock);
@@ -177,7 +183,86 @@ void TestPaths() {
     EXPECT(!paths.Resource("/dev_flash//etc"));
     EXPECT(!paths.Resource("/dev_flash/C:/x"));
     EXPECT(!paths.Resource("/dev_hdd0/x"));
+    EXPECT(!paths.Resource("/dev_flash2/etc/xRegistry.sys"));
+    EXPECT(paths.Writable("/dev_flash2/etc") == std::filesystem::path("bin") / "dev_flash2/etc");
+    EXPECT(!paths.Writable("/dev_flash/vsh"));
+    EXPECT(!paths.Writable("/dev_flash2/../dev_flash/vsh"));
     EXPECT(!paths.Module("/dev_flash/vsh/etc/version.txt"));
+}
+
+void TestRegistry() {
+    xmw::Registry registry;
+    EXPECT(registry.AddFolder("/a"));
+    EXPECT(registry.AddInt("/a/n", 0x01020304));
+    EXPECT(registry.AddString("/a/s", "hi"));
+    EXPECT(!registry.AddInt("/a/n", 5));
+    EXPECT(!registry.AddInt("a", 5));
+    EXPECT(!registry.SetInt("/a/x", 5));
+    auto file = registry.Serialize();
+    EXPECT(file.size() == 0x40000);
+    // The key "/a", whose checksum was worked out separately.
+    const std::vector<std::uint8_t> key = {0x27, 0x79, 0, 2, 3, '/', 'a', 0};
+    EXPECT(std::equal(key.begin(), key.end(), file.begin() + 0x10));
+    // The number belongs to the key at 8 and ends with a zero.
+    const std::vector<std::uint8_t> number = {0, 0, 0, 8, 0x67, 0x82, 0, 4, 1, 1, 2, 3, 4, 0};
+    EXPECT(std::equal(number.begin(), number.end(), file.begin() + 0x10000));
+    const std::vector<std::uint8_t> end = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0, 0};
+    EXPECT(std::equal(end.begin(), end.end(), file.begin() + 0x10 + 8 + 10 + 10));
+    EXPECT(std::equal(end.begin(), end.end(), file.begin() + 0x10000 + 14 + 12));
+
+    auto read = xmw::Registry::Parse(file);
+    EXPECT(read.has_value());
+    if (!read) return;
+    EXPECT(read->Serialize() == file);
+    EXPECT(read->GetInt("/a/n") == 0x01020304u);
+    EXPECT(read->GetString("/a/s") == "hi");
+    EXPECT(!read->GetInt("/a/s") && !read->GetInt("/a") && !read->GetInt("/b"));
+    // A new string moves behind the others; a number stays where it is.
+    EXPECT(read->SetString("/a/s", "longer") && read->SetInt("/a/n", 7));
+    const auto changed = xmw::Registry::Parse(read->Serialize());
+    EXPECT(changed && changed->GetInt("/a/n") == 7u && changed->GetString("/a/s") == "longer");
+
+    for (const std::size_t at : {0x0, 0x15, 0x10009}) {
+        auto damaged = file;
+        damaged[at] ^= 1;
+        EXPECT(!xmw::Registry::Parse(damaged));
+    }
+    EXPECT(!xmw::Registry::Parse(std::span(file).first(0x20000)));
+    // Without its end mark, the list runs into zeros.
+    file[0x10 + 28] = 0;
+    EXPECT(!xmw::Registry::Parse(file));
+
+    xmw::Registry full;
+    const std::string text(0x7FFF, 'x');
+    int added = 0;
+    while (full.AddString("/" + std::to_string(added), text)) ++added;
+    EXPECT(added == 5);  // of 0x30000 bytes
+    EXPECT(xmw::Registry::Parse(full.Serialize()).has_value());
+}
+
+void TestSettings() {
+    using xsetting::Id;
+    const auto etc = std::filesystem::temp_directory_path() / "openvsh_tests_etc";
+    const auto file = etc / "xRegistry.sys";
+    std::filesystem::remove_all(etc);
+    {
+        xsetting::Settings settings(etc);
+        EXPECT(settings.GetInt(Id::Language) == 1u);
+        EXPECT(settings.CrossDecides() && settings.SoundEffect());
+        EXPECT(settings.GetInt(Id::AudioMultiOutput) == 0u);
+        EXPECT(settings.GetInt(Id::CategoryVersion) == 0x45004u);
+        const auto name = settings.GetString(Id::Nickname);
+        EXPECT(name && name->size() == 7 && name->starts_with("PS3-"));
+        EXPECT(!settings.GetInt(static_cast<Id>(0xFFFF)));
+        EXPECT(settings.SetSoundEffect(false));
+    }
+    EXPECT(!xsetting::Settings(etc).SoundEffect());
+    // Damage is kept aside, and the backup takes over.
+    std::ofstream(file, std::ios::binary) << "nonsense";
+    EXPECT(!xsetting::Settings(etc).SoundEffect());
+    EXPECT(std::filesystem::file_size(etc / "xRegistry.sys.val") == 8);
+    EXPECT(std::filesystem::file_size(file) == 0x40000);
+    std::filesystem::remove_all(etc);
 }
 
 void TestDamagedRco() {
@@ -566,6 +651,87 @@ void TestSubmenuList(const paf::LayoutTable& table) {
     settle();
     EXPECT(list.ItemPosition(0).x == 0.0f && list.ItemPosition(2).z == 0.0f);
     EXPECT(list.LabelAlpha() == 1.0f);
+
+    // Behind the panel with options.
+    list.SetValueLabelAlpha(0.0f, 200.0f, clock);
+    list.SetOtherLabelAlpha(0.0f, 200.0f, clock);
+    list.item(1)->SetFocusedAlpha(Text::Title, 0.4f);
+    settle();
+    EXPECT((list.TextAlphas(1) == paf::PhXmItem::TextAlphas{1.0f, 1.0f, 0.0f, 1.0f}));
+    EXPECT((list.TextAlphas(0) == paf::PhXmItem::TextAlphas{0.0f, 1.0f, 0.0f, 1.0f}));
+    EXPECT(list.item(1)->TextAlpha(Text::Title) == 0.4f);
+}
+
+// The options of Key Tone, and moving through a list longer than what is visible.
+void TestMenuList(const std::filesystem::path& firmware, const paf::LayoutTable& table) {
+    const auto rco = paf::Rco::Parse(ReadFile(firmware / "vsh/resource/sysconf_plugin.rco"));
+    const auto* const node =
+        rco ? rco->Find(paf::Rco::MenuList, "plane_sound_config_operation_sound_LowerMenu")
+            : nullptr;
+    EXPECT(node != nullptr);
+    if (!node) return;
+    const paf::FrameClock clock;
+    paf::FrameClock::SetCurrent(&clock);
+    paf::PhMenuList list(*node, table);
+    list.SetPitch(40.0f);
+    int pushes = 0, sounds = 0, moves = 0;
+    list.on_push = [&](int index) { pushes += index + 1; };
+    list.on_push_sound = list.on_scroll_sound = [&] { ++sounds; };
+    list.on_cursor_move = [&](int) { ++moves; };
+    const auto settle = [&] {
+        for (int i = 0; i < 60; ++i) list.Update(clock);
+    };
+    const auto press = [&](paf::Keycode code, bool repeat = false) {
+        list.OnKeycode({code, true, repeat}, clock);
+        list.OnKeycode({code, false, false}, clock);
+    };
+    list.SetSelected(1);
+    EXPECT(list.selected() == 0);  // empty
+    for (int i = 0; i < 30; ++i) list.AddItem(u"row");
+
+    list.SetSelected(1);
+    EXPECT(list.selected() == 1 && list.top() == -8.0f && moves == 1);
+    EXPECT(list.glow() == 0.0f && list.scale(1) == 1.0f);
+    EXPECT(list.RowY(1) - list.RowY(2) == 40.0f && list.RowY(1) == 40.0f);
+    list.SetFocus();
+    settle();
+    EXPECT(Near(list.scale(1), 1.06f) && list.glow() >= 0.3f && list.glow() <= 0.68f);
+
+    press(paf::Keycode::Up);
+    EXPECT(list.selected() == 0 && sounds == 1);
+    press(paf::Keycode::Up);
+    EXPECT(list.selected() == 0 && sounds == 1);  // it does not wrap
+    settle();
+    EXPECT(Near(list.scale(1), 1.0f) && Near(list.scale(0), 1.06f) && list.top() == -8.0f);
+    press(paf::Keycode::Decide, true);
+    EXPECT(pushes == 0);
+    press(paf::Keycode::Decide);
+    EXPECT(pushes == 1 && sounds == 2);
+
+    // 21 rows are visible, from -8 to 12.
+    for (int i = 0; i < 12; ++i) press(paf::Keycode::Down);
+    settle();
+    EXPECT(list.selected() == 12 && list.top() == -8.0f);
+    for (int i = 0; i < 40; ++i) press(paf::Keycode::Down, true);
+    settle();
+    EXPECT(list.selected() == 29 && list.top() == 9.0f);
+    paf::PhPlane other("other");
+    other.SetFocus();
+    EXPECT(list.glow() == 0.0f);
+}
+
+void TestSystemColour() {
+    const auto at = [](int month, int day, int hour) {
+        std::tm time{};
+        time.tm_mon = month - 1;
+        time.tm_mday = day;
+        time.tm_hour = hour;
+        return custom_render::SystemColourAt(time);
+    };
+    EXPECT(Near(at(12, 1, 12)[0], 0.70f) && Near(at(12, 1, 12)[2], 0.28f));
+    EXPECT(Near(at(12, 31, 12)[0], 0.70f - 0.06f * 30.0f / 31.0f));
+    EXPECT(Near(at(6, 15, 0)[0], 0.30f) && Near(at(6, 15, 0)[2], 0.32f));
+    EXPECT(Near(at(8, 1, 3)[2], (0.77f + 0.32f) / 2) && at(8, 1, 3)[3] == 1.0f);
 }
 
 // Every event that Sound Settings names has a handler, and its values come from the
@@ -586,6 +752,15 @@ void TestSoundConfig(const std::filesystem::path& firmware) {
     };
     for (const std::size_t offset : {0x04, 0x0C, 0x1C}) EXPECT(handled(*page, offset));
     for (const std::size_t offset : {0x38, 0x5C, 0x64, 0x74}) EXPECT(handled(*list, offset));
+    for (const char* const options : {"multi_output", "operation_sound"}) {
+        const std::string name = std::string("sound_config_") + options;
+        const auto* const panel = rco->Find(paf::Rco::Page, "page_" + name);
+        const auto* const menu =
+            rco->Find(paf::Rco::MenuList, "plane_" + name + "_LowerMenu");
+        EXPECT(panel && menu && menu->children.size() == 2);
+        if (panel) EXPECT(handled(*panel, 0x0C));
+        if (menu) EXPECT(handled(*menu, 0x38) && handled(*menu, 0x80));
+    }
     EXPECT(rco->EventName(*page, 0x1000).empty());
 
     const auto text = [&](const char* item) {
@@ -708,6 +883,10 @@ void TestTextGlow() {
         }
     }
     EXPECT(symmetric && alpha(0, 0) == 0 && alpha(33, 29) == 0);
+    const gfx::Image shadow = paf::MakeTextShadow(line);
+    EXPECT(shadow.width == 20 && shadow.height == 16);
+    EXPECT(shadow.pixels[(7 * 20 + 9) * 4] > 0 && shadow.pixels[(7 * 20 + 9) * 4] < 255);
+    EXPECT(shadow.pixels[(7 * 20 + 9) * 4] == shadow.pixels[(7 * 20 + 9) * 4 + 3]);
     // Solid coverage saturates: the blur keeps its level and the gain is 4.
     gfx::Image solid{80, 80, 1, std::vector<std::uint8_t>(80 * 80 * 4, 100)};
     EXPECT(paf::MakeTextGlow(solid).pixels[(32 * 64 + 32) * 4 + 3] == 255);
@@ -1284,6 +1463,7 @@ void TestFirmware(const std::filesystem::path& firmware) {
         TestBar(*xmb, *menu, *table);
         TestList(*table);
         TestSubmenuList(*table);
+        TestMenuList(firmware, *table);
     }
     TestSoundConfig(firmware);
     TestGim(*xmb);
@@ -1310,9 +1490,12 @@ int main(int argc, char** argv) {
         TestSelect();
         TestSettingList();
         TestPaths();
+        TestRegistry();
+        TestSettings();
         TestDamagedRco();
         TestSoundOutput();
         TestDayPhases();
+        TestSystemColour();
         TestIconSettings();
         TestMnu();
         TestSceneTables();

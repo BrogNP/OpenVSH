@@ -22,6 +22,7 @@ enum class Blend {
     None,   // replaces what is there
     Alpha,  // by the source's alpha
     Add,    // one, one
+    Subtract,  // what is there minus the source's colour; keeps the alpha
 };
 
 // Owns the Vulkan device and swapchain. Main thread only. Textures and
@@ -51,6 +52,8 @@ public:
 
     // Draws the first texture in a rectangle: see paf::DrawSprite.
     PipelineId SpritePipeline() const;
+    // The same with Blend::Subtract.
+    PipelineId SubtractPipeline() const;
 
     // Draws and presents one frame, waiting for vertical sync. False if there
     // was nothing to present, for example while minimised.

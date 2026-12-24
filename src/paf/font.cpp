@@ -207,8 +207,11 @@ TextImage PhFont::DrawAt(std::u16string_view text, float size, std::uint16_t ali
     return result;
 }
 
-gfx::Image MakeTextGlow(const gfx::Image& line) {
-    constexpr int kHalf = 12;
+namespace {
+
+// 0x408544, for a blur that reaches kHalf pixels of the smaller image.
+template <int kHalf>
+gfx::Image Blur(const gfx::Image& line, float gain, std::uint8_t colour) {
     constexpr int kTaps = 2 * kHalf + 1;
     // 0x407440. Shifted so that the outermost weights are 0.
     std::array<float, kTaps> weights;
@@ -261,15 +264,22 @@ gfx::Image MakeTextGlow(const gfx::Image& line) {
     blur(1, 0);
     blur(0, 1);
 
-    constexpr float kGain = 4.0f;
-    gfx::Image glow{static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height), 1, {}};
-    glow.pixels.assign(pixels.size() * 4, 0xFF);
+    gfx::Image blurred{static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height), 1,
+                       {}};
+    blurred.pixels.resize(pixels.size() * 4);
     for (std::size_t i = 0; i < pixels.size(); ++i) {
-        glow.pixels[i * 4 + 3] =
-            static_cast<std::uint8_t>(std::clamp(pixels[i] * kGain, 0.0f, 255.0f));
+        const auto value = static_cast<std::uint8_t>(std::clamp(pixels[i] * gain, 0.0f, 255.0f));
+        const std::uint8_t rgb = std::max(value, colour);
+        std::ranges::copy(std::array{rgb, rgb, rgb, value}, blurred.pixels.begin() + i * 4);
     }
-    return glow;
+    return blurred;
 }
+
+}  // namespace
+
+// 0x3943A4 asks for 49 and 19 pixels of the line, which are 25 and 11 of the half size.
+gfx::Image MakeTextGlow(const gfx::Image& line) { return Blur<12>(line, 4.0f, 0xFF); }
+gfx::Image MakeTextShadow(const gfx::Image& line) { return Blur<5>(line, 1.0f, 0x00); }
 
 std::expected<TextImage, std::string> PhFont::DrawLine(std::u16string_view text, float size) try {
     SetSize(size);

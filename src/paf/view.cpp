@@ -3,6 +3,7 @@
 #include "paf/gim.h"
 #include "paf/job.h"
 #include "paf/log.h"
+#include "paf/menu_list.h"
 #include "paf/sound.h"
 #include "paf/xm_bar.h"
 #include "paf/xm_list.h"
@@ -22,6 +23,9 @@ constexpr std::size_t Init = 0x04, Cancel = 0x0C, Activate = 0x1C;
 }
 namespace list_event {
 constexpr std::size_t Init = 0x38, CursorMove = 0x5C, ScrollIn = 0x64, Push = 0x74;
+}
+namespace menu_event {
+constexpr std::size_t Init = 0x38, Push = 0x80, CursorMove = 0x88;
 }
 
 ViewTable* g_views = nullptr;  // the firmware keeps this at 0x73191C
@@ -49,6 +53,75 @@ void* View::GetInterface(int id) const {
     return found == interfaces_.end() ? nullptr : found->second;
 }
 
+// vsh.elf: PafBuildRcoWidget 0x35F82C.
+std::unique_ptr<PhWidget> View::Build(const Rco::Node& node, std::vector<Init>& inits) {
+    const LayoutTable& table = LayoutTable::Current();
+    if (node.type == Rco::XMenu) {
+        auto bar = std::make_unique<PhXmBar>(*resource_, node, table);
+        bar->on_scroll = [] { PlayDefaultSound(DefaultSound::CategoryMove); };
+        return bar;
+    }
+    if (node.type == Rco::XmList) {
+        auto list = std::make_unique<PhXmList>(node.name, table);
+        PhXmList* const widget = list.get();
+        list->SetPosition(WidgetAttributes::Read(node).position.Resolve(table));
+        list->on_scroll = [] { PlayDefaultSound(DefaultSound::CategoryMove); };
+        list->on_push_sound = [] { PlayDefaultSound(DefaultSound::ListPush); };
+        list->on_create_item =
+            [this, widget, event = resource_->EventName(node, list_event::ScrollIn)](
+                PhXmItem&, int index) { Raise(event, {.widget = widget, .index = index}); };
+        list->on_focus_change =
+            [this, widget, event = resource_->EventName(node, list_event::CursorMove)](
+                int now, int before) {
+                Raise(event, {.widget = widget, .index = now, .before = before});
+            };
+        list->on_push = [this, widget, event = resource_->EventName(node, list_event::Push)](
+                            bool repeat) {
+            Raise(event, {.widget = widget, .index = widget->current(), .repeat = repeat});
+        };
+        inits.push_back({widget, resource_->EventName(node, list_event::Init)});
+        return list;
+    }
+    if (node.type == Rco::MenuList) {
+        auto list = std::make_unique<PhMenuList>(node, table);
+        PhMenuList* const widget = list.get();
+        for (const std::uint32_t child : node.children) {
+            const Rco::Node& item = resource_->node(child);
+            if (item.type != Rco::MenuItem) {
+                Log("view {}: menu {} has unsupported type {:#x}", name_, node.name, item.type);
+                continue;
+            }
+            auto text = GetText(item);
+            if (!text) Log("view {}: {}", name_, text.error());
+            list->AddItem(text.value_or(u""));
+        }
+        list->on_scroll_sound = [] { PlayDefaultSound(DefaultSound::MenuMove); };
+        list->on_push_sound = [] { PlayDefaultSound(DefaultSound::MenuPush); };
+        list->on_push = [this, widget, event = resource_->EventName(node, menu_event::Push)](
+                            int index) { Raise(event, {.widget = widget, .index = index}); };
+        list->on_cursor_move =
+            [this, widget, event = resource_->EventName(node, menu_event::CursorMove)](
+                int index) { Raise(event, {.widget = widget, .index = index}); };
+        inits.push_back({widget, resource_->EventName(node, menu_event::Init)});
+        return list;
+    }
+    if (node.type == Rco::Plane) {
+        auto plane = std::make_unique<PhPlane>(node, table);
+        const auto attributes = WidgetAttributes::Read(node);
+        plane->SetSize(attributes.size.Resolve(table));
+        plane->SetColour(attributes.colour);
+        plane->SetAnchor(attributes.anchor);
+        for (const std::uint32_t child : node.children) {
+            if (auto widget = Build(resource_->node(child), inits)) {
+                plane->AddChild(std::move(widget));
+            }
+        }
+        return plane;
+    }
+    Log("view {}: widget {} has unsupported type {:#x}", name_, node.name, node.type);
+    return nullptr;
+}
+
 bool View::PageOpen(std::string_view name) {
     if (std::ranges::find(pages_, name, &OpenPage::name) != pages_.end()) return true;
     const Rco::Node* const page = resource_ ? resource_->Find(Rco::Page, name) : nullptr;
@@ -56,52 +129,38 @@ bool View::PageOpen(std::string_view name) {
         Log("view {}: no page {}", name_, name);
         return false;
     }
-    OpenPage open{std::string(name), {}};
-    std::vector<std::pair<PhWidget*, std::string>> inits;
+    OpenPage open{std::string(name), {}, nullptr};
+    std::vector<Init> inits;
     try {
-        // vsh.elf: PafBuildRcoWidget 0x35F82C.
         for (const std::uint32_t child : page->children) {
-            const Rco::Node& node = resource_->node(child);
-            if (node.type == Rco::XMenu) {
-                auto bar = std::make_unique<PhXmBar>(*resource_, node, LayoutTable::Current());
-                bar->on_scroll = [] { PlayDefaultSound(DefaultSound::CategoryMove); };
-                open.widgets.push_back(std::move(bar));
-            } else if (node.type == Rco::XmList) {
-                auto list = std::make_unique<PhXmList>(node.name, LayoutTable::Current());
-                PhXmList* const widget = list.get();
-                list->SetPosition(
-                    WidgetAttributes::Read(node).position.Resolve(LayoutTable::Current()));
-                list->on_scroll = [] { PlayDefaultSound(DefaultSound::CategoryMove); };
-                list->on_create_item =
-                    [this, widget, event = resource_->EventName(node, list_event::ScrollIn)](
-                        PhXmItem&, int index) { Raise(event, {.widget = widget, .index = index}); };
-                list->on_focus_change =
-                    [this, widget, event = resource_->EventName(node, list_event::CursorMove)](
-                        int now, int before) {
-                        Raise(event, {.widget = widget, .index = now, .before = before});
-                    };
-                list->on_push =
-                    [this, widget, event = resource_->EventName(node, list_event::Push)](
-                        bool repeat) {
-                        Raise(event,
-                              {.widget = widget, .index = widget->current(), .repeat = repeat});
-                    };
-                inits.emplace_back(widget, resource_->EventName(node, list_event::Init));
-                open.widgets.push_back(std::move(list));
-            } else {
-                Log("view {}: widget {} has unsupported type {:#x}", name_, node.name, node.type);
+            if (auto widget = Build(resource_->node(child), inits)) {
+                open.widgets.push_back(std::move(widget));
             }
         }
     } catch (const std::runtime_error& error) {
         Log("view {}: page {} is damaged: {}", name_, name, error.what());
         return false;
     }
+    if (!inits.empty()) open.focus = inits.front().widget;
     pages_.push_back(std::move(open));
     Raise(resource_->EventName(*page, page_event::Init));
-    for (const auto& [widget, event] : inits) Raise(event, {.widget = widget});
-    if (!inits.empty()) inits.front().first->SetFocus();
-    Raise(resource_->EventName(*page, page_event::Activate));
+    for (const Init& init : inits) Raise(init.event, {.widget = init.widget});
+    PageActivate(name);
     return true;
+}
+
+void View::PageActivate(std::string_view name) {
+    const auto page = std::ranges::find(pages_, name, &OpenPage::name);
+    if (page == pages_.end()) return;
+    if (page->focus) page->focus->SetFocus();
+    if (const Rco::Node* const node = resource_->Find(Rco::Page, name)) {
+        Raise(resource_->EventName(*node, page_event::Activate));
+    }
+}
+
+PhWidget* View::PageRoot(std::string_view name) const {
+    const auto page = std::ranges::find(pages_, name, &OpenPage::name);
+    return page == pages_.end() || page->widgets.empty() ? nullptr : page->widgets.front().get();
 }
 
 void View::Raise(const std::string& event, const EventArgs& args) {
@@ -124,8 +183,9 @@ void View::DispatchKey(const KeyEvent& event, const FrameClock& clock) {
     std::string cancel;
     for (const auto& view : g_views->views_) {
         for (const OpenPage& page : view->pages_) {
-            if (std::ranges::find(page.widgets, focused, &std::unique_ptr<PhWidget>::get) ==
-                page.widgets.end()) {
+            if (std::ranges::none_of(page.widgets, [&](const auto& widget) {
+                    return widget->Contains(focused);
+                })) {
                 continue;
             }
             const Rco::Node* const node = view->resource_->Find(Rco::Page, page.name);
@@ -237,7 +297,7 @@ void View::Unload(std::string_view name) {
 PhWidget* View::FindWidget(std::string_view name) const {
     for (const OpenPage& page : pages_) {
         for (const auto& widget : page.widgets) {
-            if (widget->name() == name) return widget.get();
+            if (PhWidget* const found = widget->Find(name)) return found;
         }
     }
     return nullptr;

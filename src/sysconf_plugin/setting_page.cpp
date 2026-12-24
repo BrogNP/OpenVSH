@@ -5,6 +5,7 @@
 #include "custom_render_plugin/interface.h"
 #include "paf/key_repeat.h"
 #include "paf/log.h"
+#include "vsh/option_menu.h"
 #include "xmb_plugin/interface.h"
 
 #include <memory>
@@ -29,6 +30,11 @@ constexpr float kPollMs = 16.0f;         // 0x14BF3C
 constexpr float kListFadeMs = 200.0f;    // 0x14BEEC
 constexpr float kActivateMs = 200.0f;    // 0x14BEE0
 constexpr int kReadyTimer = 3;
+
+// While the options are open.
+constexpr std::uint32_t kOptionsX = 0x454;
+constexpr float kOthersBehind = 0.5f;  // 0x14BEE4
+constexpr float kTextBehind = 0.4f;    // 0x14BF14 and 0x14BBC4
 
 void AddArrow(paf::View& view, paf::PhXmList& list) {
     const paf::LayoutTable& table = paf::LayoutTable::Current();
@@ -80,9 +86,14 @@ void SetRow(paf::PhXmItem& item, std::u16string_view title,
     item.SetIconSize({table.Grid(kIconWidth), table.Grid(kIconHeight), 0.0f});
     if (!custom_render::SetItemIcon(item, kRowIcon)) paf::Log("sysconf_plugin: no row icon");
     item.SetText(Text::Title, title);
+    if (value) SetValue(item, *value);
+}
+
+void SetValue(paf::PhXmItem& item, std::u16string_view value) {
+    const paf::LayoutTable& table = paf::LayoutTable::Current();
     // A title that reaches the value hides it.
     const float room = table.Grid(kValueX) - table.Grid(kTitleX) - table.Grid(kValueGap);
-    if (value && item.TextWidth(Text::Title) < room) item.SetText(Text::Value, *value);
+    if (item.TextWidth(Text::Title) < room) item.SetText(Text::Value, value);
 }
 
 void SetExplanation(paf::View& view, paf::PhXmList& list, const char* name, int before) {
@@ -116,9 +127,32 @@ std::optional<std::u16string> OptionText(const paf::View& view, std::string_view
 
 void ActivateList(paf::PhXmList& list) {
     const paf::FrameClock& clock = paf::FrameClock::Current();
-    list.SetLabelAlpha(1.0f, kActivateMs, clock);
+    list.SetValueLabelAlpha(1.0f, kActivateMs, clock);
+    list.SetOtherLabelAlpha(1.0f, kActivateMs, clock);
     list.SetOtherItemAlpha(1.0f, kActivateMs, clock);
     list.FocusIn(clock);
+}
+
+void OpenOptions(paf::View& view, paf::PhXmList& list, std::string_view options) {
+    paf::PhXmItem* const item = list.item(list.current());
+    if (!item || !vsh::OptionMenu::Open(view, options, kOptionsX)) return;
+    const paf::FrameClock& clock = paf::FrameClock::Current();
+    // 0xCD31C.
+    list.SetValueLabelAlpha(0.0f, kActivateMs, clock);
+    list.SetOtherLabelAlpha(0.0f, kActivateMs, clock);
+    list.SetOtherItemAlpha(kOthersBehind, kActivateMs, clock);
+    list.FocusOut();
+    item->SetFocusedAlpha(Text::Explanation, kTextBehind);  // 0xA8E18
+    item->SetFocusedAlpha(Text::Title, kTextBehind);        // 0xCDCD4
+}
+
+void CloseOptions(paf::View& view, paf::PhXmList& list, std::string_view options,
+                  std::string_view page) {
+    vsh::OptionMenu::Close(view, options, page);
+    if (paf::PhXmItem* const item = list.item(list.current())) {
+        item->SetFocusedAlpha(Text::Title, 1.0f);
+        item->SetFocusedAlpha(Text::Explanation, 1.0f);
+    }
 }
 
 int RememberedRow(int slot) {

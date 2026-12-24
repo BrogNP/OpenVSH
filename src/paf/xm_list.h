@@ -41,6 +41,8 @@ public:
     float TextWidth(Text which) const;
     // Opacity while unfocused, on top of the list's own: styles 0x54 and 0x58.
     void SetUnfocusedAlpha(Text which, float alpha);
+    // The same while focused, applied at once: style 0x55 for the title.
+    void SetFocusedAlpha(Text which, float alpha);
     // Fades the icon in. Style 0x1000021.
     void FadeInIcon(float duration_ms, const FrameClock& clock);
 
@@ -51,8 +53,9 @@ public:
     void BlinkStart(const FrameClock& clock);
     void BlinkEnd();
     void Update(const FrameClock& clock);
-    // `label_alpha` applies to all texts but the explanation.
-    void Draw(DrawContext& context, const Vec3& at, float alpha, float label_alpha) const;
+    // The list's opacity for each text.
+    using TextAlphas = std::array<float, kTexts>;
+    void Draw(DrawContext& context, const Vec3& at, float alpha, const TextAlphas& texts) const;
 
     AnimatedPosition position;  // relative to the list's rows
 
@@ -88,6 +91,7 @@ private:
     std::array<float, kTexts> text_size_;
     std::array<float, kTexts> text_width_{};  // to wrap at, or 0
     std::array<float, kTexts> unfocused_alpha_{1.0f, 1.0f, 1.0f, 1.0f};
+    std::array<float, kTexts> focused_alpha_{1.0f, 1.0f, 1.0f, 1.0f};
     std::array<std::vector<Line>, kTexts> lines_;
 
     bool focused_ = false;
@@ -124,6 +128,7 @@ public:
     std::function<void(int now, int before)> on_focus_change;
     // The focused row was chosen, or its button is still held.
     std::function<void(bool repeat)> on_push;
+    std::function<void()> on_push_sound;  // before it, once: 0x80007
 
     // Replaces every row at once. 0x3B0FE4 followed by 0x3B0EEC.
     void SetItemNum(int count, int current, const FrameClock& clock);
@@ -150,6 +155,10 @@ public:
     void SetOtherItemAlpha(float alpha, float duration_ms, const FrameClock& clock);
     // The opacity of the rows' texts. 0x3B07A8.
     void SetLabelAlpha(float alpha, float duration_ms, const FrameClock& clock);
+    // Only the titles of the rows without the focus, and only the values. 0x3B4EA4
+    // and 0x3B4F5C.
+    void SetOtherLabelAlpha(float alpha, float duration_ms, const FrameClock& clock);
+    void SetValueLabelAlpha(float alpha, float duration_ms, const FrameClock& clock);
     // Takes the texts away at once, or brings them back. 0x3BA550 and 0x3BA51C.
     void ShowLabels(bool shown) { labels_shown_ = shown; }
     // Moves every row but the focused one from its resting place, and back.
@@ -166,6 +175,8 @@ public:
         return index == current_ ? focus_item_alpha_.value() : other_item_alpha_.value();
     }
     float LabelAlpha() const { return labels_shown_ ? label_alpha_.value() : 0.0f; }
+    // The list's opacity for the texts of a row. The explanation keeps its own.
+    PhXmItem::TextAlphas TextAlphas(int index) const;
     const PhXmItem* item(int index) const;  // null if the row has no widget
     PhXmItem* item(int index);
     Vec3 ItemPosition(int index) const;     // relative to the list
@@ -193,6 +204,8 @@ private:
     AnimatedValue focus_item_alpha_{1.0f};
     AnimatedValue other_item_alpha_{1.0f};
     AnimatedValue label_alpha_{1.0f};
+    AnimatedValue other_label_alpha_{1.0f};
+    AnimatedValue value_label_alpha_{1.0f};
     bool labels_shown_ = true;
 };
 

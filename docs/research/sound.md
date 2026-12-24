@@ -9,7 +9,10 @@ The clips are in `system_plugin.rco`, in the table of type `0x600`. Each node of
 | Clip | Channels | Used for |
 |---|---|---|
 | `snd_cursor` | 2 | Every move in the XMB |
-| `snd_decide`, `snd_cancel`, `snd_category_decide`, `snd_option` | 2 | Not used here yet |
+| `snd_decide` | 2 | Opening a row's options, and choosing one |
+| `snd_cancel` | 2 | Closing a submenu or its options |
+| `snd_category_decide` | 2 | Opening a submenu |
+| `snd_option` | 2 | The side panel opening |
 | `snd_error` | 2 | 80 bytes, all silent |
 | `snd_system_ok`, `snd_system_ng` | 2 | Not used here yet |
 | `snd_trophy` | 1 | Not used here yet |
@@ -19,7 +22,15 @@ The clips are in `system_plugin.rco`, in the table of type `0x600`. Each node of
 - The category bar raises `0x80007` before Left or Right changes the category, and only if there is a category to go to (`PhXmBar::OnKeycode`, `0x3AF01C`). PAF answers with the default sound the view keeps at `+0xF8`.
 - A list raises `0x80008` before Up or Down moves the focus. `0x3AE550` gives each list a handler that passes this to the bar as `0x80007`. Settings keeps that handler.
 - `explore_plugin` replaces the handler on its lists with one that plays `snd_cursor` by name (`0x57BB0`).
-- `basic_plugins` fills the default sounds of every view with a hook (`0x6ED4` there). `+0xF8` is `snd_cursor`; `+0xF4`, for pressing a button on a category, is `snd_category_decide`.
+- `basic_plugins` fills the default sounds of every view with a hook (`0x6ED4` there). The offsets are:
+
+| Clip | Offsets |
+|---|---|
+| `snd_cursor` | `+0xEC`, `+0xF0`, `+0xF8` (XMB moves), `+0x100`, `+0x110`, `+0x11C` (menu moves) |
+| `snd_decide` | `+0xE4`, `+0xFC` (choosing a row), `+0x10C`, `+0x118` (choosing in a menu) |
+| `snd_cancel` | `+0xE8`, `+0x104`, `+0x108`, `+0x114` (menu cancel) |
+| `snd_category_decide` | `+0xF4` (pressing a button on a category) |
+
 
 So every move plays `snd_cursor` once, and pressing against the end of a row plays nothing.
 
@@ -71,6 +82,5 @@ Compared with FFmpeg, both files decode in full. The low frequency channel is id
 
 ## Not done
 
-- The system setting that turns menu sounds off (`/setting/system/soundEffect`); they are always on.
 - Sounds from themes.
 - Two calls around the start of the boot sound (`paf_0xE33AADB2`, and the stub at `0x86570` in `custom_render_plugin`), whose purpose is not known.

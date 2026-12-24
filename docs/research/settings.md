@@ -1,6 +1,6 @@
 # Settings submenus
 
-How a row of Settings opens its submenu, traced through Sound Settings, which opens, scrolls and closes. Its options do not open yet. Addresses name their module; `sysconf` is `sysconf_plugin.sprx`.
+How a row of Settings opens its submenu, traced through Sound Settings, whose Key Tone and Audio Multi-Output rows can be changed. Addresses name their module; `sysconf` is `sysconf_plugin.sprx`.
 
 ## Choosing a row
 
@@ -120,14 +120,43 @@ Unfocused rows have their icon at 0.42 of its size and their texts at 0.45 opaci
 
 Choosing a value for `msg_sound_key` (`0xC1404`) calls `Sound::Output::Enable`, then saves it through `xSettingSystemInfoGetInterface`, entry `+0x60`; entry `+0x64` reads it. This is the switch for menu sounds.
 
-We have no settings storage yet, so the values shown are fixed: off and on.
+The values come from the registry; see [registry.md](registry.md). A choice is saved at once.
 
-Options open in `vsh::OptionMenu`, from `vshcommon` in `vsh.elf` (`0x345000` to `0x34A400`).
+Audio Multi-Output is saved but does not change the output yet. On the console it also starts a dialog that chooses the connectors (`0xC184C`, `0xC5A78`), which is not built. Neither is the wizard of the first row.
+
+## The side panel
+
+Options open in `vsh::OptionMenu`, from `vshcommon` in `vsh.elf` (`0x345000` to `0x34A400`). Ported in `src/vsh/option_menu.cpp`. Numbers are for 1080 lines.
+
+| Part | Size | Drawn |
+|---|---|---|
+| `tex_optionmenu_line` | `grid[0x4BC]` × `grid[0x4BD]` (4 × 1080) | As it is |
+| `tex_optionmenu_bg` | `grid[0x4BE]` × `grid[0x4BF]` (536 × 1080) | Tinted with the system colour |
+| `tex_optionmenu_base` | `grid[0x4BA]` × `grid[0x4BB]` | Black and subtracted, so it changes nothing. Ours skips it |
+
+The panel's x is `grid[0x454]` - `grid[0x4B6]` = 300, from its left edge.
+
+| | Starts | z | Opacity |
+|---|---|---|---|
+| Opening | 33.3 ms after the page (`0x68CE0C`), with `snd_option` | `grid[0x4B9]` = 384 to 0, 300 ms, curve 5 | 0 to 1, 300 ms, curve 3 |
+| Closing | At once | 0 to 384, 300 ms, curve 4 | 1 to 0, 300 ms, curve 4 |
+
+The page below gets the focus back as soon as closing starts. The panel's page is closed after 310 ms, and until then the panel counts as open (`0x346CB4`).
+
+The list inside is a `PhMenuList`: see [widgets.md](widgets.md). `sysconf` `0xCEDD8` places it at `grid[0x367]`, `grid[0x368]` (15, -7), not at the position in the resource.
+
+While the panel is open, `sysconf` `0xCD31C` dims the list behind it over 200 ms: values and the other titles to 0, and the other icons to 0.5. The focused title and the explanation go to 0.4 at once. `0xCDC40` and `0xA8D34` undo this.
+
+In our code, a settings page opens its panel with `OpenOptions` and closes it with `CloseOptions` (`src/sysconf_plugin/setting_page.cpp`).
+
+### The system colour
+
+`basic_plugins` keeps the colour (`0x4FDFC`, at first 0.32, 0.36, 0.37), and `custom_render_plugin` `0x10900` sets it. It takes a colour for the time of year from a table of 12 (`0x91AA0`), interpolated through the month, and mixes it with (0.30, 0.30, 0.32) by a share for each hour (`0x91B30`). Ported in `src/custom_render_plugin/system_colour.cpp`.
+
+Not done: the colour used while music plays, and the panel's fade over 1000 ms when the colour changes (`0x346D84`). Ours follows the colour directly.
 
 ## Still to trace
 
 - `vsh::ScrollText`, which moves titles that are too long.
-- What hardware state hides `msg_audio_multi_output`. We always show it.
 - Whether the sparkles take an icon's depth into account (`custom_render_plugin` `0x2F90C`). Ours ignore it.
-- `vsh::OptionMenu`, and the widgets it needs: planes and `PhMenuList`.
-- Where the console stores settings.
+- The upper menu and deeper levels of `vsh::OptionMenu`.

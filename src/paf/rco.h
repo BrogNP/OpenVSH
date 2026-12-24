@@ -25,9 +25,12 @@ public:
         Sound = 0x601,
         ObjectTable = 0x800,
         Page = 0x801,
+        Plane = 0x802,
         XMenu = 0x804,
         XList = 0x805,
         XmList = 0x806,  // a list on its own, as in the settings
+        MenuList = 0x809,
+        MenuItem = 0x80A,
         AnimationTable = 0x900,
         Animation = 0x901,
         AnimationDelay = 0x907,

@@ -7,9 +7,9 @@
 namespace platform {
 namespace {
 
-// The part after /dev_flash/, or nothing if it could leave that folder.
-std::optional<std::filesystem::path> FlashRelative(std::string_view path) {
-    constexpr std::string_view prefix = "/dev_flash/";
+// The part after `prefix`, or nothing if it could leave that folder.
+std::optional<std::filesystem::path> FlashRelative(std::string_view path,
+                                                   std::string_view prefix = "/dev_flash/") {
     if (!path.starts_with(prefix)) return std::nullopt;
     path.remove_prefix(prefix.size());
     if (path.empty() || path.find_first_of("\\:") != path.npos) return std::nullopt;
@@ -29,6 +29,12 @@ std::optional<std::filesystem::path> PathResolver::Resource(std::string_view pat
     const auto relative = FlashRelative(path);
     if (!relative) return std::nullopt;
     return firmware_ / *relative;
+}
+
+std::optional<std::filesystem::path> PathResolver::Writable(std::string_view path) const {
+    const auto relative = FlashRelative(path, "/dev_flash2/");
+    if (!relative) return std::nullopt;
+    return modules_ / "dev_flash2" / *relative;
 }
 
 std::expected<std::vector<std::uint8_t>, std::string> PathResolver::Read(

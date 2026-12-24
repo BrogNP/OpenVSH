@@ -19,6 +19,9 @@ void SetUpList(paf::View& view, paf::PhXmList& list, int count, int current);
 void SetRow(paf::PhXmItem& item, std::u16string_view title,
             const std::optional<std::u16string>& value);
 
+// Replaces a row's value, unless the title is in its way. 0xCCAD0.
+void SetValue(paf::PhXmItem& item, std::u16string_view value);
+
 // Shows a text under the focused row, and takes it from the row it was on.
 // 0xA89C8.
 void SetExplanation(paf::View& view, paf::PhXmList& list, const char* name, int before = -1);
@@ -30,6 +33,13 @@ std::optional<std::u16string> OptionText(const paf::View& view, std::string_view
 
 // The page is ready: the rows can be used. 0xCD31C.
 void ActivateList(paf::PhXmList& list);
+
+// Opens a page of options for the focused row in the panel at the side, and dims the
+// list. Nothing happens while another panel is there. 0xC4D8C and 0xCC5D0.
+void OpenOptions(paf::View& view, paf::PhXmList& list, std::string_view options);
+// Closes it again and goes back to the list on `page`. 0xCF404, 0xCDC40, 0xA8D34.
+void CloseOptions(paf::View& view, paf::PhXmList& list, std::string_view options,
+                  std::string_view page);
 
 // Leaves the submenu for the XMB. `slot` is where category_setting_plugin remembers
 // the row. 0xC4318 and 0xCF048.

@@ -15,6 +15,8 @@ build\Debug\vsh.exe
 
 CMake writes the firmware folder to `firmware.txt` beside `vsh.exe`. Edit that file, set `OPENVSH_FIRMWARE` or pass `--firmware <folder>` to use another.
 
+Settings are kept in `dev_flash2/etc/xRegistry.sys` beside `vsh.exe`, in the console's own format. Delete `dev_flash2` to go back to the defaults.
+
 `vsh.exe` plays the cold boot sequence with its logo and sound, then shows the XMB over the wave, whose colours follow the clock. The arrow keys or a controller move through the categories and their rows, with the menu sounds. Choosing a row does nothing yet, and text is in US English only. Plugins that do not exist yet are reported as missing.
 
 The wave needs one table from inside the firmware's `custom_render_plugin.sprx`. Decrypt that file with your own tools, run the script below, then configure CMake again. Without the table there is no wave and there are no sparkles.

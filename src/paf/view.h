@@ -26,6 +26,9 @@ struct SoundClip;
 // firmware's views.
 enum class DefaultSound {
     CategoryMove,  // 0xF8: left or right in the XMB
+    ListPush,      // 0xFC: choosing a row of a list
+    MenuPush,      // 0x118: the same in a menu
+    MenuMove,      // 0x11C: up or down in a menu
 };
 
 // The table a module registers for its views, normally as interface 1.
@@ -102,6 +105,10 @@ public:
     // focuses its list if it is one of its own. False, with the reason logged,
     // if it has no such page. Opening an open page does nothing. Main thread.
     bool PageOpen(std::string_view name);
+    // Gives an open page the focus and raises its onActivate. 0x364808.
+    void PageActivate(std::string_view name);
+    // The first widget of an open page, or null. 0x36474C.
+    PhWidget* PageRoot(std::string_view name) const;
     void PageClose(std::string_view name);
     // A widget on any open page, or null.
     PhWidget* FindWidget(std::string_view name) const;
@@ -129,8 +136,15 @@ private:
     struct OpenPage {
         std::string name;
         std::vector<std::unique_ptr<PhWidget>> widgets;
+        PhWidget* focus = nullptr;  // its list, if any
     };
     std::vector<OpenPage> pages_;
+    struct Init {
+        PhWidget* widget;
+        std::string event;
+    };
+    // Makes a widget with those below it. Null, logged, if it is of a type we lack.
+    std::unique_ptr<PhWidget> Build(const Rco::Node& node, std::vector<Init>& inits);
     void Raise(const std::string& event, const EventArgs& args = {});
     struct Playing {
         const Rco::Node* animation;

@@ -52,8 +52,10 @@ In CMake, `vsh` sets `ENABLE_EXPORTS` and each plugin is a `MODULE` library link
 | `src/explore_plugin` | `explore_plugin.sprx`: the rows of every category but Settings |
 | `src/category_setting_plugin` | `category_setting_plugin.sprx`: the rows of Settings |
 | `src/sysconf_plugin` | `sysconf_plugin.sprx`: the submenus of Settings, of which only Sound Settings opens |
+| `src/xmw` | The registry file, `xRegistry.sys` |
+| `src/xsetting` | The settings kept in it, with their defaults |
 | `src/xmbml` | Reader for the XML files that describe categories |
-| `src/vsh` | Startup sequence and frame loop |
+| `src/vsh` | Startup sequence, frame loop and the side panel for options |
 | `src/gfx` | Vulkan |
 | `src/platform` | Window, input, audio output, shared libraries and firmware paths |
 | `tests` | Tests, including a real plugin loaded through the normal path |

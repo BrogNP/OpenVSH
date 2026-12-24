@@ -26,6 +26,14 @@ struct TextImage {
 // The glow behind a line of text: a blurred copy at half the resolution, with
 // room around it. vsh.elf: 0x408544.
 PAF_API gfx::Image MakeTextGlow(const gfx::Image& line);
+// The shadow under a line, made the same way with a smaller blur. Every channel
+// holds the coverage, since shadows are subtracted from the picture.
+PAF_API gfx::Image MakeTextShadow(const gfx::Image& line);
+
+// How the glow pulses: 0x39D8B4.
+inline constexpr float kGlowMs = 600.0f;  // from dimmest to brightest
+inline constexpr float kGlowDimmest = 0.30f;
+inline constexpr float kGlowRange = 0.38f;
 
 struct TextStyle {
     float size;  // in pixels

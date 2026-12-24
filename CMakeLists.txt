@@ -71,6 +71,7 @@ add_library(vsh_core OBJECT
     src/paf/key_repeat.cpp
     src/paf/layout_table.cpp
     src/paf/log.cpp
+    src/paf/menu_list.cpp
     src/paf/module.cpp
     src/paf/png.cpp
     src/paf/rco.cpp
@@ -82,7 +83,10 @@ add_library(vsh_core OBJECT
     src/paf/xm_list.cpp
     src/platform/local_time.cpp
     src/platform/path_resolver.cpp
-    src/vsh/startup.cpp)
+    src/vsh/option_menu.cpp
+    src/vsh/startup.cpp
+    src/xmw/registry.cpp
+    src/xsetting/settings.cpp)
 target_include_directories(vsh_core PUBLIC src)
 target_compile_definitions(vsh_core PUBLIC PAF_BUILD)
 target_link_libraries(vsh_core PUBLIC zlibstatic freetype)
@@ -165,6 +169,7 @@ openvsh_add_sprx(custom_render_plugin
     src/custom_render_plugin/scene_renderer.cpp
     src/custom_render_plugin/scene_settings.cpp
     src/custom_render_plugin/scene_tables.cpp
+    src/custom_render_plugin/system_colour.cpp
     src/custom_render_plugin/wave.cpp)
 openvsh_add_shaders(custom_render_plugin
     src/custom_render_plugin/shaders/backdrop.frag

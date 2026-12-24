@@ -12,7 +12,9 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace paf {
@@ -59,7 +61,8 @@ public:
     bool moving() const { return timer_.has_value(); }
     void Set(const Vec3& value);
     // Starts from wherever the value is now, so moves can interrupt each other.
-    void MoveTo(const Vec3& target, float duration_ms, const FrameClock& clock);
+    void MoveTo(const Vec3& target, float duration_ms, const FrameClock& clock,
+                Curve curve = Curve::Damp);
     void Update(const FrameClock& clock);
 
 private:
@@ -103,6 +106,10 @@ public:
     // Children draw after their parent, placed relative to it.
     PhWidget& AddChild(std::unique_ptr<PhWidget> child);
     void UpdateChildren(const FrameClock& clock);
+    // Itself or a widget below it, or null.
+    PhWidget* Find(std::string_view name);
+    bool Contains(const PhWidget* widget) const;
+    std::span<const std::unique_ptr<PhWidget>> children() const { return children_; }
 
     // Calls `expired` once, after this time. Setting a timer again replaces it.
     // vsh.elf: paf_0x12BB8E3F.
@@ -110,6 +117,8 @@ public:
     void UpdateTimers(const FrameClock& clock);
 
     virtual void OnKeycode(const KeyEvent&, const FrameClock&) {}
+    virtual void OnFocusIn() {}
+    virtual void OnFocusOut() {}
     virtual void Update(const FrameClock&) {}
     virtual void Draw(DrawContext& context) const { DrawAt(context, {}); }
     virtual void DrawAt(DrawContext&, const Vec3&) const {}
@@ -151,12 +160,15 @@ public:
     AnimatedValue alpha{1.0f};
 
     int frame() const { return static_cast<int>(elapsed_ms_ / frame_ms_) % frames_; }
-    // Centre, relative to the parent. The plane's position is its right edge if
-    // the anchor (style 0x12) is Right.
+    // Centre, relative to the parent. The plane's position is its left or right edge
+    // if the anchor (style 0x12) says so.
     Vec3 Centre() const;
     void SetAnchor(std::uint16_t anchor) { anchor_ = anchor; }
+    // Style 0x17. The alpha comes on top of the plane's own.
+    void SetColour(const std::array<float, 4>& colour) { colour_ = colour; }
 
 private:
+    std::array<float, 4> colour_{1.0f, 1.0f, 1.0f, 1.0f};
     std::optional<gfx::TextureId> texture_;
     Vec3 size_;
     std::uint16_t anchor_ = 0;

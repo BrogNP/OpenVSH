@@ -13,7 +13,7 @@ ctest --test-dir build -C Debug -j 2
 build\Debug\vsh.exe --firmware <dev_flash folder>
 ```
 
-`vsh.exe` currently opens a black window, runs the startup sequence and logs key events. No plugins exist yet, so it reports each one as missing.
+`vsh.exe` runs the startup sequence and loads `xmb_plugin`, whose category bar follows left and right. Nothing draws the icons yet, so the window is black unless you add `--show-layout`, which draws a box where each icon belongs. The other plugins do not exist yet and are reported as missing.
 
 ## Follow the entry point
 

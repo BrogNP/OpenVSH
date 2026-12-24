@@ -44,4 +44,15 @@ std::expected<LayoutTable, std::string> LayoutTable::Load(const std::filesystem:
     return table;
 }
 
+namespace {
+const LayoutTable* g_current = nullptr;
+}
+
+const LayoutTable& LayoutTable::Current() {
+    static const LayoutTable empty;  // all zeros, like the firmware before loading
+    return g_current ? *g_current : empty;
+}
+
+void LayoutTable::SetCurrent(const LayoutTable* table) { g_current = table; }
+
 }  // namespace paf

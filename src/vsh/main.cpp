@@ -6,6 +6,7 @@
 #include "paf/module.h"
 #include "paf/timer.h"
 #include "paf/view.h"
+#include "paf/xm_bar.h"
 #include "platform/path_resolver.h"
 #include "platform/window.h"
 #include "vsh/startup.h"
@@ -18,16 +19,19 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 
 struct Options {
     std::filesystem::path firmware;
     int frames = 0;  // 0 runs until the window closes
+    bool show_layout = false;
 };
 
 constexpr const char* kUsage =
-    "usage: vsh --firmware <4.93 dev_flash folder> [--frames <count>]\n"
+    "usage: vsh --firmware <4.93 dev_flash folder> [--frames <count>] [--show-layout]\n"
+    "--show-layout draws a box where each category icon belongs.\n"
     "OPENVSH_FIRMWARE is used when --firmware is not given.";
 
 Options ParseOptions(int argc, char** argv) {
@@ -35,6 +39,10 @@ Options ParseOptions(int argc, char** argv) {
     if (const char* folder = std::getenv("OPENVSH_FIRMWARE")) options.firmware = folder;
     for (int i = 1; i < argc; ++i) {
         const std::string_view name = argv[i];
+        if (name == "--show-layout") {
+            options.show_layout = true;
+            continue;
+        }
         if ((name != "--firmware" && name != "--frames") || i + 1 == argc) {
             throw std::runtime_error(kUsage);
         }
@@ -70,11 +78,26 @@ paf::LayoutTable LoadLayout(const platform::PathResolver& resolver, const std::s
     return std::move(*table);
 }
 
+// Boxes for the category bar, until custom_render_plugin draws the real icons.
+std::vector<gfx::Marker> LayoutMarkers() {
+    std::vector<gfx::Marker> markers;
+    const paf::View* const view = paf::View::Find("xmb_plugin");
+    const auto* bar = view ? dynamic_cast<paf::PhXmBar*>(view->FindWidget("xmenu")) : nullptr;
+    if (!bar) return markers;
+    const paf::Vec3 size = bar->icon_size();
+    for (int i = 0; i < bar->count(); ++i) {
+        const paf::Vec3 centre = bar->IconPosition(i);
+        markers.push_back({960.0f + centre.x - size.x / 2, 540.0f - centre.y - size.y / 2, size.x,
+                           size.y, i == bar->current() ? 0.9f : 0.3f});
+    }
+    return markers;
+}
+
 int Run(const Options& options, const std::filesystem::path& program_folder) {
     const platform::PathResolver resolver(options.firmware, program_folder);
     CheckFirmware(resolver);
     const paf::LayoutTable layout = LoadLayout(resolver, "1080");
-    paf::Log("layout 1080: category spacing {}", layout.Factor(10));
+    paf::LayoutTable::SetCurrent(&layout);
 
     const auto window = platform::Window::Create("OpenVSH", {1920, 1080});
     gfx::Renderer renderer(*window);
@@ -98,11 +121,14 @@ int Run(const Options& options, const std::filesystem::path& program_folder) {
 
         jobs.Dispatch();
         for (const paf::KeyEvent& event : keys.Update(window->Buttons(), ms)) {
-            // PAF sends these to the focused widget, once widgets exist.
-            paf::Log("key {:#04x} {}{}", static_cast<unsigned>(event.code),
-                     event.pressed ? "down" : "up", event.repeat ? " (repeat)" : "");
+            if (paf::PhWidget* const focused = paf::PhWidget::Focused()) {
+                focused->OnKeycode(event, clock);
+            }
         }
-        if (!renderer.Frame()) std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        views.Update(clock);
+        const auto markers =
+            options.show_layout ? LayoutMarkers() : std::vector<gfx::Marker>{};
+        if (!renderer.Frame(markers)) std::this_thread::sleep_for(std::chrono::milliseconds(16));
     }
     return 0;
 }

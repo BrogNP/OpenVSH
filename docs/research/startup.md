@@ -153,4 +153,4 @@ This callback reports a move that PAF has already started. See [navigation.md](n
 
 ## Next step
 
-Build the `xmenu` and list widgets from `xmb_plugin_normal.rco`. This needs the attribute layout of each RCO node type, which `PafBuildRcoWidget` (`0x0035F82C`) reads.
+See [widgets.md](widgets.md).

@@ -7,6 +7,7 @@
 #include "paf/rco.h"
 #include "paf/timer.h"
 #include "paf/view.h"
+#include "paf/xm_bar.h"
 #include "platform/path_resolver.h"
 
 #include <chrono>
@@ -175,6 +176,58 @@ std::vector<std::uint8_t> ReadFile(const std::filesystem::path& path) {
     return {bytes.begin(), bytes.end()};
 }
 
+// Every widget type PafBuildRcoWidget accepts must have the shared attributes.
+bool IsWidget(std::uint16_t type) {
+    switch (type) {
+        case 0x802: case 0x803: case 0x804: case 0x806: case 0x807: case 0x808: case 0x809:
+        case 0x80D: case 0x80F: case 0x811: case 0x812: case 0x813: case 0x815: case 0x816:
+        case 0x817: case 0x819: case 0x81A: case 0x81C: case 0x81E: case 0x81F: return true;
+        default: return false;
+    }
+}
+
+void TestBar(const paf::Rco& rco, const paf::Rco::Node& node, const paf::LayoutTable& table) {
+    paf::PhXmBar bar(rco, node, table);
+    EXPECT(bar.count() == static_cast<int>(node.U32(0x58)));
+    // xmenu is at (-395, 35), and icons sit 225 above it.
+    const auto at = [&](int i, float x) {
+        return Near(bar.IconPosition(i).x, x, 0.01f) && Near(bar.IconPosition(i).y, 260.0f);
+    };
+    EXPECT(bar.icon_size() == (paf::Vec3{166.0f, 166.0f, 0.0f}));
+    EXPECT(at(0, -395.0f) && at(1, -185.0f) && at(2, 15.0f));
+
+    paf::FrameClock clock;
+    EXPECT(!bar.ScrollLeft(200.0f, clock));
+    int moves = 0;
+    bar.on_cursor_move = [&](int now, int before) { moves += now == 1 && before == 0; };
+    bar.OnKeycode({paf::Keycode::Right, true, false}, clock);
+    bar.OnKeycode({paf::Keycode::Right, false, false}, clock);
+    EXPECT(moves == 1 && bar.current() == 1);
+    float previous = bar.IconPosition(1).x;
+    bool steady = true;
+    for (int i = 0; i < 60; ++i) {
+        bar.Update(clock);
+        steady = steady && bar.IconPosition(1).x <= previous + 0.001f;
+        previous = bar.IconPosition(1).x;
+    }
+    EXPECT(steady);
+    EXPECT(at(0, -605.0f) && at(1, -395.0f) && at(2, -185.0f));
+
+    // Interrupted moves, then back: everything returns to where it began.
+    for (int i = 0; i < 20; ++i) {
+        bar.ScrollRight(200.0f, clock);
+        bar.Update(clock);
+    }
+    EXPECT(bar.current() == bar.count() - 1);
+    for (int i = 0; i < 20; ++i) {
+        bar.ScrollLeft(200.0f, clock);
+        bar.Update(clock);
+    }
+    for (int i = 0; i < 60; ++i) bar.Update(clock);
+    EXPECT(bar.current() == 0);
+    EXPECT(at(0, -395.0f) && at(1, -185.0f) && at(2, 15.0f) && at(9, 1415.0f));
+}
+
 void TestFirmware(const std::filesystem::path& firmware) {
     const auto etc = firmware / "vsh/etc";
     for (const auto& [height, spacing] :
@@ -192,6 +245,7 @@ void TestFirmware(const std::filesystem::path& firmware) {
 
     int files = 0;
     int textures = 0;
+    int widgets = 0;
     for (const auto& entry : std::filesystem::recursive_directory_iterator(firmware)) {
         if (entry.path().extension() != ".rco") continue;
         ++files;
@@ -202,6 +256,24 @@ void TestFirmware(const std::filesystem::path& firmware) {
             continue;
         }
         for (const auto& node : rco->nodes()) {
+            if (IsWidget(node.type)) {
+                ++widgets;
+                bool good = node.data.size() >= paf::WidgetAttributes::kSize;
+                if (good) {
+                    const auto a = paf::WidgetAttributes::Read(node);
+                    for (const std::uint32_t id : a.position.ids) {
+                        good = good && (id >> 16) < paf::LayoutTable::kFactorCount &&
+                               (id & 0xFFFF) < paf::LayoutTable::kGridCount;
+                    }
+                    good = good && std::isfinite(a.position.authored.x) &&
+                           std::isfinite(a.colour[3]) && std::isfinite(a.scale.x);
+                }
+                if (!good) {
+                    std::printf("%s: widget %s (%#x) has bad attributes\n",
+                                entry.path().string().c_str(), node.name.c_str(), node.type);
+                    ++g_failures;
+                }
+            }
             if (node.type != paf::Rco::Texture) continue;
             ++textures;
             const auto data = rco->TextureData(node);
@@ -214,7 +286,8 @@ void TestFirmware(const std::filesystem::path& firmware) {
             }
         }
     }
-    std::printf("firmware: %d resource files, %d textures\n", files, textures);
+    std::printf("firmware: %d resource files, %d textures, %d widgets\n", files, textures, widgets);
+    EXPECT(widgets > 0);
     EXPECT(files == 122);
     EXPECT(textures == 3174);
 
@@ -231,6 +304,10 @@ void TestFirmware(const std::filesystem::path& firmware) {
     for (std::size_t i = 0; i < std::min(menu->children.size(), std::size(lists)); ++i) {
         EXPECT(xmb->node(menu->children[i]).name == lists[i]);
     }
+    const auto table = paf::LayoutTable::Load(etc / "layout_grid_table_1080.txt",
+                                              etc / "layout_factor_table_1080.txt");
+    EXPECT(table.has_value());
+    if (table) TestBar(*xmb, *menu, *table);
 }
 
 }  // namespace

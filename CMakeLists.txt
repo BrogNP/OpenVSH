@@ -50,6 +50,8 @@ add_library(vsh_core OBJECT
     src/paf/rco.cpp
     src/paf/timer.cpp
     src/paf/view.cpp
+    src/paf/widget.cpp
+    src/paf/xm_bar.cpp
     src/platform/path_resolver.cpp
     src/vsh/startup.cpp)
 target_include_directories(vsh_core PUBLIC src)
@@ -82,6 +84,8 @@ function(openvsh_add_sprx name)
         LIBRARY_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:vsh>/dev_flash/vsh/module")
     openvsh_warnings(${name})
 endfunction()
+
+openvsh_add_sprx(xmb_plugin src/xmb_plugin/xmb_plugin.cpp)
 
 enable_testing()
 add_subdirectory(tests)

@@ -42,7 +42,8 @@ In CMake, `vsh` sets `ENABLE_EXPORTS` and each plugin is a `MODULE` library link
 
 | Folder | Contents |
 |---|---|
-| `src/paf` | PAF: modules, views, jobs, RCO files, timers, key repeat, layout tables |
+| `src/paf` | PAF: modules, views, jobs, RCO files, timers, key repeat, layout tables, widgets |
+| `src/xmb_plugin` | `xmb_plugin.sprx`: the category bar |
 | `src/vsh` | Startup sequence and frame loop |
 | `src/gfx` | Vulkan |
 | `src/platform` | Window, input, shared libraries and firmware paths |

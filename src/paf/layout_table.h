@@ -19,6 +19,11 @@ public:
     static std::expected<LayoutTable, std::string> Load(const std::filesystem::path& grid,
                                                         const std::filesystem::path& factor);
 
+    // The table for the current display mode, which the firmware keeps in
+    // globals. Set once at startup, before any view loads; it must outlive them.
+    static const LayoutTable& Current();
+    static void SetCurrent(const LayoutTable* table);
+
     // Out-of-range indices return 0, as on the console.
     float Grid(std::size_t index) const { return index < grid_.size() ? grid_[index] : 0.0f; }
     float Factor(std::size_t index) const {

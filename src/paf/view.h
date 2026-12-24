@@ -3,6 +3,7 @@
 #include "paf/export.h"
 #include "paf/module.h"
 #include "paf/rco.h"
+#include "paf/widget.h"
 
 #include <functional>
 #include <map>
@@ -49,6 +50,12 @@ public:
     void SetInterface(int id, void* table) { interfaces_[id] = table; }
     void* GetInterface(int id) const;
 
+    // Builds a page's widgets from the resource. False, with the reason logged,
+    // if it has no such page. Opening an open page does nothing. Main thread.
+    bool PageOpen(std::string_view name);
+    // A widget on any open page, or null.
+    PhWidget* FindWidget(std::string_view name) const;
+
 private:
     friend class ViewTable;
     View() = default;
@@ -57,6 +64,11 @@ private:
     std::shared_ptr<Module> module_;
     std::optional<Rco> resource_;
     std::map<int, void*> interfaces_;
+    struct OpenPage {
+        std::string name;
+        std::vector<std::unique_ptr<PhWidget>> widgets;
+    };
+    std::vector<OpenPage> pages_;
     ViewCallbacks callbacks_{};
     bool initialised_ = false;
 };
@@ -73,6 +85,7 @@ public:
     // view is logged and never becomes visible to View::Find.
     void Load(ViewParam param, std::function<void(View&)> loaded = {});
     void Unload(std::string_view name);
+    void Update(const FrameClock& clock);  // advances every open widget
 
 private:
     friend class View;

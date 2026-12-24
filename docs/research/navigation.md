@@ -26,11 +26,11 @@ The delay timer starts at −1 and counts down, so the first repeat needs 295 ms
 The `xmenu` widget in `xmb_plugin_normal.rco` is a `PhXmBar`. Its key handler is `0x3AF01C`.
 
 - A move takes a nominal **200 ms** with **curve 5**, at any repeat speed.
-- The bar moves to x = −(new category × `factor[10]`). The category lists are offset by a further `factor[11]`.
+- The bar moves to x = −(new category × `factor[10]`). Lists before the current one sit a further `factor[11]` to the left, and lists after it a further `factor[12]` to the right. See [widgets.md](widgets.md).
 - The old list loses focus and hides its items, and the new one gains focus and shows them, over the same time.
 - It then raises `onCursorMove` (`0x80005`). Event offsets `0x0C`/`0x10` are the new category and item, and `0x14`/`0x18` the old ones.
 
-`ScrollRight` is `0x3AD3BC`. `ScrollLeft` (`0x3AD728`) has not been read; it is assumed to mirror it.
+`ScrollRight` is `0x3AD3BC` and `ScrollLeft` is `0x3AD728`.
 
 ## Up and down: `PhXmList`
 
@@ -67,12 +67,12 @@ For curve 5, with *n* the duration in frames: k = 0.9615, 0.78125, 0.6369, 0.529
 | | 1080 | 720 | 480 | 272 |
 |---|---|---|---|---|
 | `factor[10]`, category spacing | 200 | 135 | 80 | 80 |
-| `factor[11]`, list offset | 10 | 7 | 4 | 4 |
+| `factor[11]`, extra gap on the left | 10 | 7 | 4 | 4 |
 
 The 272 grid file has a blank line at entry 2584. The firmware's reader stops there and ignores the error, leaving the rest uninitialised. OpenVSH uses zero for those entries.
 
 ## Not read yet
 
-- `ScrollLeft`, and the vertical position of each list item.
+- How the starting category is chosen (`0x6A8C` in `xmb_plugin`).
 - What each remaining table entry means.
 - The analogue stick and keyboard paths, beyond their repeat settings.

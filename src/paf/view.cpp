@@ -2,11 +2,13 @@
 
 #include "paf/job.h"
 #include "paf/log.h"
+#include "paf/xm_bar.h"
 #include "platform/path_resolver.h"
 
 #include <algorithm>
 #include <fstream>
 #include <iterator>
+#include <stdexcept>
 
 namespace paf {
 namespace {
@@ -32,6 +34,42 @@ View::~View() {
 void* View::GetInterface(int id) const {
     const auto found = interfaces_.find(id);
     return found == interfaces_.end() ? nullptr : found->second;
+}
+
+bool View::PageOpen(std::string_view name) {
+    if (std::ranges::find(pages_, name, &OpenPage::name) != pages_.end()) return true;
+    const Rco::Node* const page = resource_ ? resource_->Find(Rco::Page, name) : nullptr;
+    if (!page) {
+        Log("view {}: no page {}", name_, name);
+        return false;
+    }
+    OpenPage open{std::string(name), {}};
+    try {
+        // vsh.elf: PafBuildRcoWidget 0x35F82C.
+        for (const std::uint32_t child : page->children) {
+            const Rco::Node& node = resource_->node(child);
+            if (node.type == Rco::XMenu) {
+                open.widgets.push_back(
+                    std::make_unique<PhXmBar>(*resource_, node, LayoutTable::Current()));
+            } else {
+                Log("view {}: widget {} has unsupported type {:#x}", name_, node.name, node.type);
+            }
+        }
+    } catch (const std::runtime_error& error) {
+        Log("view {}: page {} is damaged: {}", name_, name, error.what());
+        return false;
+    }
+    pages_.push_back(std::move(open));
+    return true;
+}
+
+PhWidget* View::FindWidget(std::string_view name) const {
+    for (const OpenPage& page : pages_) {
+        for (const auto& widget : page.widgets) {
+            if (widget->name() == name) return widget.get();
+        }
+    }
+    return nullptr;
 }
 
 View* View::Find(std::string_view name) {
@@ -94,6 +132,14 @@ void ViewTable::Load(ViewParam param, std::function<void(View&)> loaded) {
                     if (view.callbacks_.start) view.callbacks_.start(&view);
                     if (loaded) loaded(view);
                 });
+}
+
+void ViewTable::Update(const FrameClock& clock) {
+    for (const auto& view : views_) {
+        for (const auto& page : view->pages_) {
+            for (const auto& widget : page.widgets) widget->Update(clock);
+        }
+    }
 }
 
 void ViewTable::Unload(std::string_view name) {

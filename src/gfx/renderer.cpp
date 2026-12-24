@@ -317,7 +317,29 @@ struct Renderer::Impl {
         vkCmdPipelineBarrier2(commands, &dependency);
     }
 
-    void Record(VkCommandBuffer commands, std::uint32_t image) const {
+    // Clears need no pipeline or shaders, which do not exist yet.
+    void DrawMarker(VkCommandBuffer commands, const Marker& marker) const {
+        const float sx = static_cast<float>(extent.width) / 1920.0f;
+        const float sy = static_cast<float>(extent.height) / 1080.0f;
+        const auto pixel = [](float value, std::uint32_t limit) {
+            return static_cast<std::int32_t>(std::clamp(value, 0.0f, static_cast<float>(limit)));
+        };
+        const std::int32_t left = pixel(marker.x * sx, extent.width);
+        const std::int32_t top = pixel(marker.y * sy, extent.height);
+        const std::int32_t right = pixel((marker.x + marker.width) * sx, extent.width);
+        const std::int32_t bottom = pixel((marker.y + marker.height) * sy, extent.height);
+        if (right <= left || bottom <= top) return;
+        VkClearAttachment clear{};
+        clear.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        clear.clearValue.color = {{marker.shade, marker.shade, marker.shade, 1.0f}};
+        const VkClearRect rect{{{left, top},
+                                {static_cast<std::uint32_t>(right - left),
+                                 static_cast<std::uint32_t>(bottom - top)}}, 0, 1};
+        vkCmdClearAttachments(commands, 1, &clear, 1, &rect);
+    }
+
+    void Record(VkCommandBuffer commands, std::uint32_t image,
+                std::span<const Marker> markers) const {
         VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         Check(vkBeginCommandBuffer(commands, &begin), "starting a command buffer");
@@ -335,13 +357,14 @@ struct Renderer::Impl {
         rendering.colorAttachmentCount = 1;
         rendering.pColorAttachments = &colour;
         vkCmdBeginRendering(commands, &rendering);
+        for (const Marker& marker : markers) DrawMarker(commands, marker);
         vkCmdEndRendering(commands);
         Transition(commands, images[image], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
         Check(vkEndCommandBuffer(commands), "finishing a command buffer");
     }
 
-    bool DrawFrame() {
+    bool DrawFrame(std::span<const Marker> markers) {
         const platform::Extent size = window.size();
         if (size.width == 0 || size.height == 0) return false;
         if ((stale || size.width != extent.width || size.height != extent.height) &&
@@ -362,7 +385,7 @@ struct Renderer::Impl {
         // Reset only once a submit is certain, or the next wait never returns.
         vkResetFences(device, 1, &frame.done);
         vkResetCommandPool(device, frame.pool, 0);
-        Record(frame.commands, image);
+        Record(frame.commands, image, markers);
 
         VkSemaphoreSubmitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
         wait.semaphore = frame.acquired;
@@ -401,6 +424,6 @@ Renderer::Renderer(platform::Window& window) : impl_(std::make_unique<Impl>(wind
     impl_->Initialise();
 }
 Renderer::~Renderer() = default;
-bool Renderer::Frame() { return impl_->DrawFrame(); }
+bool Renderer::Frame(std::span<const Marker> markers) { return impl_->DrawFrame(markers); }
 
 }  // namespace gfx

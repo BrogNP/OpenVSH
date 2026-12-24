@@ -191,7 +191,9 @@ The dispatcher is at `0x15330`. Addresses from here on are in `custom_render_plu
 
 `src/raf` is a port of Nagare's player. For the values Nagare captured from a console, it agrees to within 0.0002. The bezier in `raf.sprx` (`0x14228`) uses x2 where y2 belongs, and we keep that.
 
-Not done: the boot sound (`coldboot_stereo.ac3` or `coldboot_multi.ac3`), which needs an AC-3 decoder. The time PAF takes between the steps of an animation has not been traced; ours carries the rest of a frame over to the next step.
+The boot sound is described in `sound.md`.
+
+Not done: the time PAF takes between the steps of an animation has not been traced; ours carries the rest of a frame over to the next step.
 
 ## Unresolved
 

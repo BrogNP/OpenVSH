@@ -4,6 +4,8 @@
 #include "paf/custom_render.h"
 #include "custom_render_plugin/scene_renderer.h"
 #include "paf/log.h"
+#include "paf/sound.h"
+#include "paf_ext/interface.h"
 #include "paf/timer.h"
 #include "paf/view.h"
 #include "platform/local_time.h"
@@ -69,12 +71,30 @@ void FadeBackground(float ms, bool show) {
     if (g_scene) g_scene->scene().Fade(show ? 1.0f : 0.0f, ms / 1000.0f);
 }
 
-// The boot logo, held from the start of the sequence to its end.
+// While it exists, the menu makes no sound.
+class QuietMenu {
+public:
+    QuietMenu() { Enable(false); }
+    ~QuietMenu() { Enable(true); }
+    QuietMenu(const QuietMenu&) = delete;
+    QuietMenu& operator=(const QuietMenu&) = delete;
+
+private:
+    static void Enable(bool enable) {
+        if (paf::SoundOutput* const output = paf::SoundOutput::Current()) output->Enable(enable);
+    }
+};
+
+// The boot logo and its sound, held from the start of the sequence to its end.
 struct BootLogo {
     std::shared_ptr<paf::Module> raf;
     std::vector<std::uint8_t> file;
     std::unique_ptr<raf::Playback> playback;  // after `raf`, so that it goes first
     bool started = false;
+
+    QuietMenu quiet;
+    std::shared_ptr<paf::Module> paf_ext;
+    std::unique_ptr<paf_ext::Micon> sound;  // after `paf_ext`, for the same reason
 };
 std::optional<BootLogo> g_boot_logo;
 
@@ -126,14 +146,29 @@ constexpr paf::ViewEvent kEvents[] = {
      }},
 };
 
-// 0x15DC4. The firmware also plays coldboot_stereo.ac3 or coldboot_multi.ac3,
-// which needs a decoder we do not have.
+// 0x15E1C.
+void PlayBootSound() {
+    const paf::SoundOutput* const output = paf::SoundOutput::Current();
+    if (!output) return;
+    g_boot_logo->paf_ext = paf::Module::Load("/dev_flash/vsh/module/paf_ext.sprx");
+    if (!g_boot_logo->paf_ext) return;
+    const auto* const player = static_cast<const paf_ext::Interface*>(
+        g_boot_logo->paf_ext->GetInterface(paf_ext::kInterface));
+    if (!player) return;
+    // 0x38F4 asks for 6 or 8 speakers.
+    g_boot_logo->sound = player->play(output->channels() >= 6
+                                          ? "/dev_flash/vsh/resource/coldboot_multi.ac3"
+                                          : "/dev_flash/vsh/resource/coldboot_stereo.ac3");
+}
+
+// 0x15DC4.
 bool StartColdBoot() {
     paf::View* const view = paf::View::Find("custom_render_plugin");
     if (!view || !view->PageOpen("page_coldboot") || !view->PlayAnimation("anim_coldboot2")) {
         return false;
     }
     LoadBootLogo();
+    PlayBootSound();
     return true;
 }
 

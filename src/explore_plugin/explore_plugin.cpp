@@ -1,5 +1,6 @@
 // explore_plugin.sprx: fills every category except Settings with rows. Choosing
 // one does nothing yet.
+#include "basic_plugins/interface.h"
 #include "custom_render_plugin/interface.h"
 #include "explore_plugin/category.h"
 #include "explore_plugin/interface.h"
@@ -13,12 +14,14 @@
 #include "xmbml/xmbml.h"
 
 #include <algorithm>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -82,6 +85,9 @@ public:
             using enum custom_render::Particles::Direction;
             custom_render::MenuStep(now < before ? Up : Down);
         };
+        // 0x57BB0.
+        default_on_scroll_ = std::exchange(
+            list_.on_scroll, [] { basic_plugins::PlaySound("snd_cursor"); });
         list_.SetItemNum(0, 0, paf::FrameClock::Current());
     }
     // The list belongs to xmb_plugin, which outlives this view.
@@ -89,6 +95,7 @@ public:
         list_.SetItemNum(0, 0, paf::FrameClock::Current());
         list_.on_create_item = nullptr;
         list_.on_focus_change = nullptr;
+        list_.on_scroll = std::move(default_on_scroll_);
     }
     TopView(const TopView&) = delete;
     TopView& operator=(const TopView&) = delete;
@@ -111,6 +118,7 @@ public:
 private:
     paf::PhXmList& list_;
     std::vector<explore::Row> rows_;
+    std::function<void()> default_on_scroll_;
 };
 
 std::vector<std::unique_ptr<TopView>> g_views;

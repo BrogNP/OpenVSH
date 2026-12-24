@@ -20,6 +20,13 @@ namespace paf {
 
 class JobQueue;
 class View;
+struct SoundClip;
+
+// What the shell plays without being asked to, by the place of its name in the
+// firmware's views.
+enum class DefaultSound {
+    CategoryMove,  // 0xF8: left or right in the XMB
+};
 
 // The table a module registers for its views, normally as interface 1.
 struct ViewCallbacks {
@@ -69,6 +76,13 @@ public:
     // A string in the system language.
     std::expected<std::u16string, std::string> GetString(std::string_view name) const;
 
+    // Plays a sound from the resource. 0x35DE60. Main thread.
+    void PlaySound(std::string_view name, float volume = 1.0f);
+    // Chooses a default sound. The firmware stores one per view, all set by a hook
+    // of basic_plugins (0x6ED4) to the same names. Main thread.
+    static void SetDefaultSound(DefaultSound which, std::string view, std::string name);
+    static void PlayDefaultSound(DefaultSound which);
+
     // Builds a page's widgets from the resource. False, with the reason logged,
     // if it has no such page. Opening an open page does nothing. Main thread.
     bool PageOpen(std::string_view name);
@@ -94,6 +108,7 @@ private:
     std::uint16_t language_ = 0;
     std::shared_ptr<Module> module_;
     std::optional<Rco> resource_;
+    std::map<std::string, std::shared_ptr<const SoundClip>, std::less<>> sounds_;
     std::map<int, void*> interfaces_;
     struct OpenPage {
         std::string name;

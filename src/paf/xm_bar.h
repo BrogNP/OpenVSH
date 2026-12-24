@@ -51,6 +51,9 @@ public:
 
     PhXmBar(const Rco& rco, const Rco::Node& node, const LayoutTable& table);
 
+    PhXmBar(const PhXmBar&) = delete;  // the lists refer to it
+    PhXmBar& operator=(const PhXmBar&) = delete;
+
     void OnKeycode(const KeyEvent& event, const FrameClock& clock) override;
     void Update(const FrameClock& clock) override;
     void Draw(DrawContext& context) const override;
@@ -91,6 +94,9 @@ public:
     Vec3 LabelPosition(int index) const;  // middle of the baseline, in layout space
     float LabelAlpha(int index) const { return lists_[index].appear.DrawnLabelAlpha() * fade_; }
 
+    // Left or Right is about to change the category (0x80007). A list whose own
+    // on_scroll nobody replaces raises this too. 0x3AE550.
+    std::function<void()> on_scroll;
     // onCursorMove (0x80005): the new category, then the old one.
     std::function<void(int, int)> on_cursor_move;
 

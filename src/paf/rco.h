@@ -21,6 +21,8 @@ public:
         TextLanguage = 0x301,
         TextureTable = 0x400,
         Texture = 0x401,
+        SoundTable = 0x600,
+        Sound = 0x601,
         ObjectTable = 0x800,
         Page = 0x801,
         XMenu = 0x804,
@@ -53,6 +55,10 @@ public:
     // The stored image file: GIM, PNG or JPEG.
     std::expected<std::vector<std::uint8_t>, std::string> TextureData(const Node& texture) const;
 
+    // The channels of a sound, each PlayStation ADPCM at 48 kHz. 0x35DBC0.
+    std::expected<std::vector<std::vector<std::uint8_t>>, std::string> SoundData(
+        const Node& sound) const;
+
     // A string from the text table of a language, for example msg_user in 1.
     std::expected<std::u16string, std::string> Text(std::uint16_t language,
                                                     std::string_view name) const;
@@ -74,6 +80,7 @@ private:
     std::vector<std::uint8_t> events_;  // strings, each ended by a zero
     std::vector<TextBlock> texts_;
     std::vector<std::uint8_t> images_;
+    std::vector<std::uint8_t> sounds_;
 };
 
 }  // namespace paf

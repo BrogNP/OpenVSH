@@ -1,5 +1,6 @@
 // basic_plugins.sprx: system_plugin, msgdialog_plugin and impose_plugin share
-// it. Only system_plugin exists, and only what the background needs of it.
+// it. Only system_plugin exists, and only what the background and the sounds
+// need of it.
 #include "basic_plugins/interface.h"
 #include "custom_render_plugin/interface.h"
 
@@ -12,8 +13,13 @@ basic_plugins::SystemInterface g_system{.show_background = ShowBackground};
 
 void Init(paf::View* view) { view->SetInterface(basic_plugins::kSystemInterface, &g_system); }
 
+// 0x6ED4 sets the other default sounds too, which nothing here uses yet.
+void Start(paf::View* view) {
+    paf::View::SetDefaultSound(paf::DefaultSound::CategoryMove, view->name(), "snd_cursor");
+}
+
 paf::ViewCallbacks g_system_callbacks{
-    .init = Init, .start = nullptr, .unknown2 = nullptr, .stop = nullptr};
+    .init = Init, .start = Start, .unknown2 = nullptr, .stop = nullptr};
 
 }  // namespace
 

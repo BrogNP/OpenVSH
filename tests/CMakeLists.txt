@@ -9,6 +9,7 @@ add_executable(vsh_tests tests.cpp
     ../src/custom_render_plugin/scene_tables.cpp
     ../src/custom_render_plugin/wave.cpp
     ../src/explore_plugin/category.cpp
+    ../src/paf_ext/ac3.cpp
     ../src/raf/player.cpp
     ../src/raf/scene.cpp
     ../src/xmbml/xmbml.cpp)

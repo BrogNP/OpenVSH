@@ -15,7 +15,7 @@ build\Debug\vsh.exe
 
 CMake writes the firmware folder to `firmware.txt` beside `vsh.exe`. Edit that file, set `OPENVSH_FIRMWARE` or pass `--firmware <folder>` to use another.
 
-`vsh.exe` plays the cold boot sequence with the logo, then shows the XMB over the wave, whose colours follow the clock. The arrow keys or a controller move through the categories and their rows. Choosing a row does nothing yet, there is no sound, and text is in US English only. Plugins that do not exist yet are reported as missing.
+`vsh.exe` plays the cold boot sequence with its logo and sound, then shows the XMB over the wave, whose colours follow the clock. The arrow keys or a controller move through the categories and their rows, with the menu sounds. Choosing a row does nothing yet, and text is in US English only. Plugins that do not exist yet are reported as missing.
 
 The wave needs one table from inside the firmware's `custom_render_plugin.sprx`. Decrypt that file with your own tools, run the script below, then configure CMake again. Without the table there is no wave and there are no sparkles.
 
@@ -31,6 +31,7 @@ Options for development:
 | `--time 2026-08-02T23:00` | Sets the clock |
 | `--keys RR.D` | Presses left (`L`), right (`R`), up (`U`) or down (`D`) by itself; a dot waits |
 | `--frames 300` | Quits after that many frames |
+| `--record-sound <file>` | Writes what is played as raw 32-bit floats at 48 kHz |
 | `--show-layout` | Draws a box where each category icon belongs |
 
 ## Follow the entry point

@@ -25,4 +25,9 @@ inline void ShowBackground(float ms, bool show) {
     if (system) system->show_background(ms, show);
 }
 
+// The menu sounds, such as snd_cursor, are in the resource of system_plugin.
+inline void PlaySound(std::string_view name) {
+    if (paf::View* const view = paf::View::Find("system_plugin")) view->PlaySound(name);
+}
+
 }  // namespace basic_plugins

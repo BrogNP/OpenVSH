@@ -18,7 +18,7 @@ constexpr int kMaxDepth = 64;
 constexpr std::size_t kMaxInflated = 256u << 20;
 
 // Header word indices.
-enum HeaderField { Version = 1, Compression = 3, MainTable = 4, Labels = 16, Events = 18, Images = 32 };
+enum HeaderField { Version = 1, Compression = 3, MainTable = 4, Labels = 16, Events = 18, Images = 32, Sounds = 34 };
 
 std::uint16_t Read16(Bytes data, std::size_t offset) {
     if (offset > data.size() || data.size() - offset < 2) throw std::runtime_error("truncated");
@@ -158,6 +158,10 @@ std::expected<Rco, std::string> Rco::Parse(std::span<const std::uint8_t> file) t
         const Bytes images = Slice(file, field(Images), field(Images + 1));
         rco.images_.assign(images.begin(), images.end());
     }
+    if (field(Sounds) != kNone) {
+        const Bytes sounds = Slice(file, field(Sounds), field(Sounds + 1));
+        rco.sounds_.assign(sounds.begin(), sounds.end());
+    }
     return rco;
 } catch (const std::exception& error) {
     return std::unexpected(std::string(error.what()));
@@ -181,6 +185,26 @@ std::expected<std::vector<std::uint8_t>, std::string> Rco::TextureData(const Nod
     if (compression == 0) return std::vector<std::uint8_t>(packed.begin(), packed.end());
     if (compression == 1) return Inflate(packed, texture.U32(16));
     return std::unexpected(std::format("unsupported texture compression {}", compression));
+} catch (const std::exception& error) {
+    return std::unexpected(std::string(error.what()));
+}
+
+std::expected<std::vector<std::vector<std::uint8_t>>, std::string> Rco::SoundData(
+    const Node& sound) const try {
+    if (sound.type != Sound) return std::unexpected("not a sound node");
+    // Format, channel count, total size, offset, then size and offset of each
+    // channel. A channel is a VAG file, whose header the firmware skips.
+    constexpr std::size_t kVagHeader = 0x30;
+    if (sound.U16(0) != 1) return std::unexpected("unsupported sound format");
+    const unsigned count = sound.U16(2) >> 8;
+    if (count < 1 || count > 2) return std::unexpected("unsupported number of sound channels");
+    std::vector<std::vector<std::uint8_t>> channels;
+    for (std::size_t i = 0; i < count; ++i) {
+        const Bytes file = Slice(sounds_, sound.U32(16 + 8 * i), sound.U32(12 + 8 * i));
+        const Bytes data = Slice(file, kVagHeader, file.size() - std::min(file.size(), kVagHeader));
+        channels.emplace_back(data.begin(), data.end());
+    }
+    return channels;
 } catch (const std::exception& error) {
     return std::unexpected(std::string(error.what()));
 }

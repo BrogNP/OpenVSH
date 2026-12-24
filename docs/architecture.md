@@ -42,10 +42,11 @@ In CMake, `vsh` sets `ENABLE_EXPORTS` and each plugin is a `MODULE` library link
 
 | Folder | Contents |
 |---|---|
-| `src/paf` | PAF: modules, views, jobs, RCO files, timers, key repeat, layout tables, widgets |
+| `src/paf` | PAF: modules, views, jobs, RCO files, timers, key repeat, layout tables, widgets, sound |
 | `src/cxml` | QRC archives |
 | `src/custom_render_plugin` | `custom_render_plugin.sprx`: the wave, sparkles, backdrop, icons and boot sequence |
-| `src/basic_plugins` | `basic_plugins.sprx`: only the entry of `system_plugin` that fades the background |
+| `src/basic_plugins` | `basic_plugins.sprx`: only what fades the background and names the menu sounds, in `system_plugin` |
+| `src/paf_ext` | `paf_ext.sprx`: plays the boot sound, with an AC-3 decoder |
 | `src/raf` | `raf.sprx`: plays the boot logo from `coldboot.raf` |
 | `src/xmb_plugin` | `xmb_plugin.sprx`: the category bar |
 | `src/explore_plugin` | `explore_plugin.sprx`: the rows of every category but Settings |
@@ -53,7 +54,7 @@ In CMake, `vsh` sets `ENABLE_EXPORTS` and each plugin is a `MODULE` library link
 | `src/xmbml` | Reader for the XML files that describe categories |
 | `src/vsh` | Startup sequence and frame loop |
 | `src/gfx` | Vulkan |
-| `src/platform` | Window, input, shared libraries and firmware paths |
+| `src/platform` | Window, input, audio output, shared libraries and firmware paths |
 | `tests` | Tests, including a real plugin loaded through the normal path |
 
 A new plugin is one `openvsh_add_sprx(name sources...)` call in CMake. It is built to `dev_flash/vsh/module` beside `vsh.exe`.

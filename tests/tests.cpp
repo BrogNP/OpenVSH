@@ -17,10 +17,12 @@
 #include "paf/module.h"
 #include "paf/png.h"
 #include "paf/rco.h"
+#include "paf/sound.h"
 #include "paf/timer.h"
 #include "paf/view.h"
 #include "paf/xm_bar.h"
 #include "paf/xm_list.h"
+#include "paf_ext/ac3.h"
 #include "platform/path_resolver.h"
 #include "raf/player.h"
 #include "xmbml/xmbml.h"
@@ -308,11 +310,17 @@ void TestBar(const paf::Rco& rco, const paf::Rco::Node& node, const paf::LayoutT
     EXPECT(at(0, -395.0f) && at(1, -185.0f) && bar.items(0).alpha() == 1.0f);
 
     EXPECT(!bar.ScrollLeft(200.0f, clock));
-    int moves = 0;
+    int moves = 0, sounds = 0;
+    bar.on_scroll = [&] { ++sounds; };
+    bar.OnKeycode({paf::Keycode::Left, true, false}, clock);
+    EXPECT(sounds == 0);  // there is nothing to the left
     bar.on_cursor_move = [&](int now, int before) { moves += now == 1 && before == 0; };
     bar.OnKeycode({paf::Keycode::Right, true, false}, clock);
     bar.OnKeycode({paf::Keycode::Right, false, false}, clock);
-    EXPECT(moves == 1 && bar.current() == 1);
+    EXPECT(moves == 1 && bar.current() == 1 && sounds == 1);
+    // A list hands its sound to the bar.
+    bar.items(1).on_scroll();
+    EXPECT(sounds == 2);
     float previous = bar.IconPosition(1).x;
     bool steady = true;
     for (int i = 0; i < 60; ++i) {
@@ -864,6 +872,134 @@ void TestBezier() {
 }
 
 // The expected values were captured from a console.
+// A clip of `blocks` ADPCM blocks per channel, all of them at about `level`/8 of
+// full volume.
+std::shared_ptr<const paf::SoundClip> SteadyClip(int channels, int blocks, std::uint8_t level = 4) {
+    auto clip = std::make_shared<paf::SoundClip>();
+    for (int c = 0; c < channels; ++c) {
+        auto& data = clip->channels.emplace_back();
+        for (int i = 0; i < blocks; ++i) {
+            data.insert(data.end(), {0, 0});
+            data.insert(data.end(), 14, static_cast<std::uint8_t>(level * 0x11));
+        }
+    }
+    return clip;
+}
+
+void TestSoundOutput() {
+    constexpr float kLevel = 4.0f * 4096.0f / 32767.0f;
+    const auto mix = [](paf::SoundOutput& output, std::size_t frames) {
+        std::vector<float> samples(frames * static_cast<std::size_t>(output.channels()), 9.0f);
+        output.Mix(samples);
+        return samples;
+    };
+
+    {  // Prediction: 60/64 of the last sample, low half of each byte first.
+        auto clip = std::make_shared<paf::SoundClip>();
+        clip->channels.emplace_back(16);
+        clip->channels[0][0] = 0x10;
+        clip->channels[0][2] = 0xF1;
+        paf::SoundOutput output;
+        output.Play(clip, 1.0f);
+        const auto s = mix(output, 30);
+        EXPECT(Near(s[0], 4096.0f / 32767.0f) && Near(s[1], s[0]));
+        EXPECT(Near(s[2], (3840.0f - 4096.0f) / 32767.0f) && Near(s[4], -240.0f / 32767.0f));
+        EXPECT(s[56] == 0.0f && output.playing() == 0);
+    }
+    {  // One channel of a stereo clip goes to each side, and to no other speaker.
+        auto clip = std::make_shared<paf::SoundClip>(*SteadyClip(2, 2));
+        clip->channels[1] = SteadyClip(1, 2, 2)->channels[0];
+        paf::SoundOutput output;
+        output.SetChannels(6);
+        output.Play(clip, 1.0f);
+        EXPECT(output.playing() == 2);
+        const auto s = mix(output, 10);
+        EXPECT(Near(s[0], kLevel) && Near(s[1], kLevel / 2) && s[2] == 0.0f && s[5] == 0.0f);
+    }
+    {  // Playing it again fades the first copy out within 224 samples.
+        const auto clip = SteadyClip(2, 100);
+        paf::SoundOutput output;
+        output.Play(clip, 1.0f);
+        mix(output, 100);
+        output.Play(clip, 1.0f);
+        EXPECT(output.playing() == 4);
+        const auto s = mix(output, 300);
+        EXPECT(Near(s[0], 2 * kLevel) && s[200] < s[0] && s[200] > kLevel);
+        EXPECT(Near(s[2 * 224], kLevel) && output.playing() == 2);
+    }
+    {  // Two copies of a mono clip may sound at once.
+        const auto clip = SteadyClip(1, 100);
+        paf::SoundOutput output;
+        for (int i = 0; i < 3; ++i) output.Play(clip, 1.0f);
+        mix(output, 300);
+        EXPECT(output.playing() == 2);
+    }
+    {  // Eight voices, and no more.
+        paf::SoundOutput output;
+        for (int i = 0; i < 5; ++i) output.Play(SteadyClip(2, 1), 1.0f);
+        EXPECT(output.playing() == 8);
+        mix(output, 29);
+        EXPECT(output.playing() == 0);
+    }
+    {  // Turning the sound off counts.
+        paf::SoundOutput output;
+        output.Enable(true);
+        output.Enable(false);
+        output.Enable(false);
+        output.Enable(true);
+        output.Play(SteadyClip(1, 1), 1.0f);
+        EXPECT(output.playing() == 0);
+        output.Enable(true);
+        output.Play(SteadyClip(1, 1), 1.0f);
+        EXPECT(output.playing() == 1);
+    }
+}
+
+void TestSounds(const std::filesystem::path& firmware) {
+    const auto rco = paf::Rco::Parse(ReadFile(firmware / "vsh/resource/system_plugin.rco"));
+    EXPECT(rco.has_value());
+    if (!rco) return;
+    int sounds = 0;
+    for (const paf::Rco::Node& node : rco->nodes()) {
+        if (node.type != paf::Rco::Sound) continue;
+        ++sounds;
+        const auto channels = rco->SoundData(node);
+        EXPECT(channels && channels->size() == (node.name == "snd_trophy" ? 1u : 2u));
+        if (!channels) continue;
+        auto clip = std::make_shared<paf::SoundClip>(std::move(*channels));
+        EXPECT(clip->channels[0].size() % 16 == 0);
+        paf::SoundOutput output;
+        output.Play(clip, 1.0f);
+        std::vector<float> samples(2 * (clip->channels[0].size() / 16 * 28 + 1));
+        output.Mix(samples);
+        const float peak = std::abs(*std::ranges::max_element(
+            samples, {}, [](float sample) { return std::abs(sample); }));
+        // The firmware's snd_error is silent.
+        EXPECT(output.playing() == 0 && peak <= 1.0f && (peak > 0.01f) == (node.name != "snd_error"));
+    }
+    EXPECT(sounds == 9);
+
+    for (const auto& [name, channels] : {std::pair{"stereo", 2}, std::pair{"multi", 6}}) {
+        const auto file = ReadFile(firmware / std::format("vsh/resource/coldboot_{}.ac3", name));
+        auto decoder = paf_ext::Ac3Decoder::Open(file);
+        EXPECT(decoder && decoder->channels() == channels);
+        if (!decoder) continue;
+        std::vector<float> samples;
+        int frames = 0;
+        double energy = 0.0;
+        while (decoder->Decode(samples)) {
+            ++frames;
+            for (std::size_t i = 0; i < samples.size(); i += static_cast<std::size_t>(channels)) {
+                energy += samples[i] * samples[i];
+            }
+        }
+        EXPECT(frames == 313);  // the whole file
+        // The level of the left channel, as FFmpeg decodes it.
+        const double level = std::sqrt(energy / (313.0 * paf_ext::Ac3Decoder::kFrameSize));
+        EXPECT(Near(static_cast<float>(level), channels == 2 ? 0.01784f : 0.01679f, 2e-5f));
+    }
+}
+
 void TestBootLogo(const std::filesystem::path& firmware) {
     raf::Player player(raf::Scene::Read(ReadFile(firmware / "vsh/resource/coldboot.raf")),
                        {1920.0f, 1080.0f});
@@ -976,6 +1112,7 @@ void TestFirmware(const std::filesystem::path& firmware) {
     TestQrc(firmware);
     TestScene(firmware);
     TestBootLogo(firmware);
+    TestSounds(firmware);
     TestColdBootAnimation(firmware);
 
     const auto xmb = paf::Rco::Parse(ReadFile(firmware / "vsh/resource/xmb_plugin_normal.rco"));
@@ -1022,6 +1159,7 @@ int main(int argc, char** argv) {
         TestSettingList();
         TestPaths();
         TestDamagedRco();
+        TestSoundOutput();
         TestDayPhases();
         TestIconSettings();
         TestMnu();

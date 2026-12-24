@@ -74,6 +74,7 @@ add_library(vsh_core OBJECT
     src/paf/module.cpp
     src/paf/png.cpp
     src/paf/rco.cpp
+    src/paf/sound.cpp
     src/paf/timer.cpp
     src/paf/view.cpp
     src/paf/widget.cpp
@@ -115,8 +116,9 @@ endfunction()
 add_executable(vsh
     src/vsh/main.cpp
     src/gfx/renderer.cpp
+    src/platform/win32/audio.cpp
     src/platform/win32/window.cpp)
-target_link_libraries(vsh PRIVATE vsh_core volk xinput)
+target_link_libraries(vsh PRIVATE vsh_core volk avrt ole32 xinput)
 target_include_directories(vsh INTERFACE src)
 target_compile_definitions(vsh PRIVATE UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
 target_compile_definitions(volk PUBLIC VK_USE_PLATFORM_WIN32_KHR)
@@ -134,6 +136,7 @@ function(openvsh_add_sprx name)
 endfunction()
 
 openvsh_add_sprx(basic_plugins src/basic_plugins/basic_plugins.cpp)
+openvsh_add_sprx(paf_ext src/paf_ext/ac3.cpp src/paf_ext/paf_ext.cpp)
 openvsh_add_sprx(raf src/raf/player.cpp src/raf/raf.cpp src/raf/scene.cpp)
 openvsh_add_shaders(raf src/raf/shaders/sce01.frag src/raf/shaders/sce01.vert)
 target_link_libraries(raf PRIVATE zlibstatic)

@@ -90,6 +90,9 @@ PhXmBar::PhXmBar(const Rco& rco, const Rco::Node& node, const LayoutTable& table
         if (list.type != Rco::XList) continue;
         lists_.push_back({list.name, {}, XmListAppear(table),
                           std::make_unique<PhXmList>(table), nullptr, {}, {}});
+        lists_.back().items->on_scroll = [this] {
+            if (on_scroll) on_scroll();
+        };
     }
     Jump(0);
 }
@@ -127,8 +130,12 @@ void PhXmBar::OnKeycode(const KeyEvent& event, const FrameClock& clock) {
     // Keys reach the selected list first, then the bar. 0x3AF01C.
     lists_[current_].items->OnKeycode(event, clock);
     if (!event.pressed) return;
-    if (event.code == Keycode::Left) ScrollLeft(kScrollMs, clock);
-    if (event.code == Keycode::Right) ScrollRight(kScrollMs, clock);
+    const bool left = event.code == Keycode::Left, right = event.code == Keycode::Right;
+    if ((left && current_ > 0) || (right && current_ < count() - 1)) {
+        if (on_scroll) on_scroll();
+    }
+    if (left) ScrollLeft(kScrollMs, clock);
+    if (right) ScrollRight(kScrollMs, clock);
 }
 
 bool PhXmBar::ScrollLeft(float duration_ms, const FrameClock& clock) {

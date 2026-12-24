@@ -6,9 +6,11 @@
 #include "paf/layout_table.h"
 #include "paf/log.h"
 #include "paf/module.h"
+#include "paf/sound.h"
 #include "paf/timer.h"
 #include "paf/view.h"
 #include "paf/xm_bar.h"
+#include "platform/audio.h"
 #include "platform/local_time.h"
 #include "platform/path_resolver.h"
 #include "platform/window.h"
@@ -22,6 +24,7 @@
 #include <fstream>
 #include <iomanip>
 #include <optional>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -37,16 +40,19 @@ struct Options {
     bool boot_sequence = true;
     std::string keys;
     std::optional<std::tm> time;
+    std::filesystem::path sound_file;
 };
 
 constexpr const char* kUsage =
     "usage: vsh [--firmware <4.93 dev_flash folder>] [--frames <count>] [--show-layout]\n"
     "           [--keys <keys>] [--time <YYYY-MM-DDThh:mm>] [--skip-boot]\n"
+    "           [--record-sound <file>]\n"
     "--show-layout draws a box where each category icon belongs.\n"
     "--keys presses L, R, U and D in turn once the rows have loaded, for screenshots;\n"
     "a dot waits as long as a key.\n"
     "--time sets the clock, which decides the colours of the background.\n"
     "--skip-boot goes straight to the XMB.\n"
+    "--record-sound writes what is played as raw 32-bit floats at 48 kHz, for checks.\n"
     "Without --firmware, the folder comes from OPENVSH_FIRMWARE, then from firmware.txt\n"
     "beside vsh.exe.";
 
@@ -64,12 +70,14 @@ Options ParseOptions(int argc, char** argv, const std::filesystem::path& program
             continue;
         }
         if ((name != "--firmware" && name != "--frames" && name != "--keys" &&
-             name != "--time") || i + 1 == argc) {
+             name != "--time" && name != "--record-sound") || i + 1 == argc) {
             throw std::runtime_error(kUsage);
         }
         const std::string_view value = argv[++i];
         if (name == "--firmware") {
             options.firmware = value;
+        } else if (name == "--record-sound") {
+            options.sound_file = value;
         } else if (name == "--keys") {
             if (value.find_first_not_of("LRUD.") != value.npos) throw std::runtime_error(kUsage);
             options.keys = value;
@@ -173,6 +181,21 @@ int Run(const Options& options, const std::filesystem::path& program_folder) {
     paf::FrameClock::SetCurrent(&clock);
     paf::KeyRepeat keys;
     paf::KeyRepeat::SetCurrent(&keys);
+
+    // Outlives the views, which play through it, and ends before what it calls.
+    paf::SoundOutput sound;
+    paf::SoundOutput::SetCurrent(&sound);
+    std::ofstream recording;
+    if (!options.sound_file.empty()) recording.open(options.sound_file, std::ios::binary);
+    const auto speakers = platform::AudioOutput::Create();
+    sound.SetChannels(speakers->channels());
+    speakers->Start([&](std::span<float> samples) {
+        sound.Mix(samples);
+        if (recording.is_open()) {
+            recording.write(reinterpret_cast<const char*>(samples.data()),
+                            static_cast<std::streamsize>(samples.size_bytes()));
+        }
+    });
 
     // Order matters: views use modules, and running jobs use both.
     paf::ModuleTable modules(resolver);

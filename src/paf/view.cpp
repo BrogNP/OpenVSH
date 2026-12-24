@@ -3,6 +3,7 @@
 #include "paf/gim.h"
 #include "paf/job.h"
 #include "paf/log.h"
+#include "paf/sound.h"
 #include "paf/xm_bar.h"
 #include "platform/path_resolver.h"
 
@@ -14,6 +15,11 @@ namespace paf {
 namespace {
 
 ViewTable* g_views = nullptr;  // the firmware keeps this at 0x73191C
+
+struct SoundName {
+    std::string view, name;
+};
+std::map<DefaultSound, SoundName> g_default_sounds;
 
 std::expected<Rco, std::string> LoadResource(const platform::PathResolver& resolver,
                                              std::string_view path) {
@@ -46,8 +52,9 @@ bool View::PageOpen(std::string_view name) {
         for (const std::uint32_t child : page->children) {
             const Rco::Node& node = resource_->node(child);
             if (node.type == Rco::XMenu) {
-                open.widgets.push_back(
-                    std::make_unique<PhXmBar>(*resource_, node, LayoutTable::Current()));
+                auto bar = std::make_unique<PhXmBar>(*resource_, node, LayoutTable::Current());
+                bar->on_scroll = [] { PlayDefaultSound(DefaultSound::CategoryMove); };
+                open.widgets.push_back(std::move(bar));
             } else {
                 Log("view {}: widget {} has unsupported type {:#x}", name_, node.name, node.type);
             }
@@ -66,6 +73,33 @@ std::expected<gfx::Image, std::string> View::GetTexture(std::string_view name) c
     const auto file = resource_->TextureData(*node);
     if (!file) return std::unexpected(file.error());
     return ReadGim(*file);
+}
+
+void View::PlaySound(std::string_view name, float volume) {
+    SoundOutput* const output = SoundOutput::Current();
+    if (!output) return;
+    auto found = sounds_.find(name);
+    if (found == sounds_.end()) {
+        std::shared_ptr<const SoundClip> clip;  // stays null if damaged, so logged once
+        const Rco::Node* const node = resource_ ? resource_->Find(Rco::Sound, name) : nullptr;
+        if (auto channels = node ? resource_->SoundData(*node) : std::unexpected("not found")) {
+            clip = std::make_shared<SoundClip>(std::move(*channels));
+        } else {
+            Log("view {}: sound {}: {}", name_, name, channels.error());
+        }
+        found = sounds_.emplace(name, std::move(clip)).first;
+    }
+    output->Play(found->second, volume);
+}
+
+void View::SetDefaultSound(DefaultSound which, std::string view, std::string name) {
+    g_default_sounds[which] = {std::move(view), std::move(name)};
+}
+
+void View::PlayDefaultSound(DefaultSound which) {
+    const auto found = g_default_sounds.find(which);
+    if (found == g_default_sounds.end()) return;
+    if (View* const view = Find(found->second.view)) view->PlaySound(found->second.name);
 }
 
 void View::PageClose(std::string_view name) {

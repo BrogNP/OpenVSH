@@ -1,9 +1,13 @@
-// xmb_plugin.sprx: owns the XMB page. Only the category bar exists so far.
+// xmb_plugin.sprx: owns the XMB page. Only the category bar exists so far;
+// explore_plugin and category_setting_plugin fill it.
+#include "category_setting_plugin/interface.h"
 #include "custom_render_plugin/interface.h"
+#include "explore_plugin/interface.h"
 #include "gfx/renderer.h"
 #include "paf/export.h"
 #include "paf/font.h"
 #include "paf/log.h"
+#include "paf/timer.h"
 #include "paf/view.h"
 #include "paf/xm_bar.h"
 #include "vsh/startup.h"
@@ -15,6 +19,8 @@
 namespace {
 
 paf::View* g_view = nullptr;
+
+constexpr float kFadeMs = 200.0f;  // 0x17FD8
 
 // In category order. Names 0x1A814, icon numbers 0x1A0F8, bitmaps 0x1A6F4 and
 // strings 0x1A6CC.
@@ -111,19 +117,39 @@ void Show(int mode) {
     paf::PhXmBar* const bar = Bar();
     if (!bar) return;
     RemoveCategories(*bar);
+    // Hidden when the page is made (0x5A0C), shown when it becomes active (0x66F8
+    // and 0x2838).
+    bar->HideFade(0.0f, paf::FrameClock::Current());
+    bar->ShowFade(kFadeMs * 1.2f, paf::FrameClock::Current());
     SetIcons(*bar);
     bar->on_cursor_move = [bar](int now, int before) {
+        // 0xA3E8.
+        using enum custom_render::Particles::Direction;
+        custom_render::MenuStep(now < before ? Left : Right);
         paf::Log("xmb_plugin: {} -> {}", bar->list_name(before), bar->list_name(now));
     };
     // The firmware then selects the last used category. On a first start that is
     // number 0, Users (0x603C), which is where the bar begins.
     bar->SetFocus();
-    // The firmware loads explore_plugin.sprx with this view. We have not written
-    // it, so the view only holds the resource.
     paf::View::Load({.name = "explore_plugin",
-                     .module = {},
+                     .module = "/dev_flash/vsh/module/explore_plugin.sprx",
                      .resource = "/dev_flash/vsh/resource/explore_plugin_full.rco"},
-                    SetLabels);
+                    [](paf::View& view) {
+                        SetLabels(view);
+                        const auto* explore = static_cast<const explore::Interface*>(
+                            view.GetInterface(explore::kInterface));
+                        if (paf::PhXmBar* const bar = Bar(); bar && explore) explore->load(*bar);
+                    });
+    paf::View::Load({.name = "category_setting_plugin",
+                     .module = "/dev_flash/vsh/module/category_setting_plugin.sprx",
+                     .resource = "/dev_flash/vsh/resource/category_setting_plugin.rco"},
+                    [](paf::View& view) {
+                        const auto* settings = static_cast<const category_setting::Interface*>(
+                            view.GetInterface(category_setting::kInterface));
+                        paf::PhXmBar* const bar = Bar();
+                        const int list = bar ? bar->FindList("list_sysconf") : -1;
+                        if (settings && list >= 0) settings->create(bar->items(list), 0);
+                    });
 }
 
 vsh::XmbInterface g_xmb{.show = Show};

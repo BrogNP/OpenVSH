@@ -88,7 +88,8 @@ PhXmBar::PhXmBar(const Rco& rco, const Rco::Node& node, const LayoutTable& table
     for (const std::uint32_t child : node.children) {
         const Rco::Node& list = rco.node(child);
         if (list.type != Rco::XList) continue;
-        lists_.push_back({list.name, {}, XmListAppear(table), nullptr, {}, {}});
+        lists_.push_back({list.name, {}, XmListAppear(table),
+                          std::make_unique<PhXmList>(table), nullptr, {}, {}});
     }
     Jump(0);
 }
@@ -105,6 +106,12 @@ void PhXmBar::Jump(int index) {
     for (int i = 0; i < count(); ++i) {
         lists_[i].position.Set({ListX(i), 0.0f, 0.0f});
         lists_[i].appear.SetFocused(i == index);
+        lists_[i].items->SetShown(i == index, 0.0f, FrameClock::Current());
+        if (i == index) {
+            lists_[i].items->FocusIn(FrameClock::Current());
+        } else {
+            lists_[i].items->FocusOut();
+        }
     }
 }
 
@@ -117,6 +124,8 @@ void PhXmBar::DeleteList(int index) {
 }
 
 void PhXmBar::OnKeycode(const KeyEvent& event, const FrameClock& clock) {
+    // Keys reach the selected list first, then the bar. 0x3AF01C.
+    lists_[current_].items->OnKeycode(event, clock);
     if (!event.pressed) return;
     if (event.code == Keycode::Left) ScrollLeft(kScrollMs, clock);
     if (event.code == Keycode::Right) ScrollRight(kScrollMs, clock);
@@ -137,20 +146,44 @@ bool PhXmBar::ScrollRight(float duration_ms, const FrameClock& clock) {
 void PhXmBar::Scroll(int step, float duration_ms, const FrameClock& clock) {
     const int previous = current_;
     current_ += step;
+    lists_[previous].items->FocusOut();
+    lists_[current_].items->FocusIn(clock);
     origin_.MoveTo({-spacing_ * static_cast<float>(current_), 0.0f, 0.0f}, duration_ms, clock);
     // Only the two lists that trade places move relative to the origin.
     for (const int i : {previous, current_}) {
         lists_[i].position.MoveTo({ListX(i), 0.0f, 0.0f}, duration_ms, clock);
         lists_[i].appear.SetFocused(i == current_, duration_ms, clock);
+        lists_[i].items->SetShown(i == current_, duration_ms, clock);
     }
     if (on_cursor_move) on_cursor_move(current_, previous);
 }
 
+void PhXmBar::SetFade(float alpha, float duration_ms, const FrameClock& clock) {
+    fade_target_ = alpha;
+    fade_from_ = fade_;
+    if (duration_ms <= 0.0f) {
+        fade_ = alpha;
+        fade_timer_.reset();
+    } else {
+        fade_timer_.emplace(clock, duration_ms, 0.0f, Curve::Damp);
+    }
+    lists_[current_].items->SetShown(alpha > 0.0f, duration_ms, clock);
+}
+
 void PhXmBar::Update(const FrameClock& clock) {
+    if (fade_timer_) {
+        const float t = fade_timer_->Step(clock);
+        fade_ = fade_from_ * (1.0f - t) + fade_target_ * t;
+        if (fade_timer_->state() == PhTimer::State::Done) {
+            fade_ = fade_target_;
+            fade_timer_.reset();
+        }
+    }
     origin_.Update(clock);
     for (List& list : lists_) {
         list.position.Update(clock);
         list.appear.Update(clock);
+        list.items->Update(clock);
     }
 }
 
@@ -175,21 +208,30 @@ void PhXmBar::Draw(DrawContext& context) const {
             DrawSprite(context, list.label->texture, {at.x + offset.x, at.y + offset.y, 0.0f},
                        list.label->size, {1.0f, 1.0f, 1.0f, LabelAlpha(i)});
         }
+        list.items->Draw(context, ListPosition(i));
     }
 }
 
-Vec3 PhXmBar::LabelPosition(int index) const {
+int PhXmBar::FindList(std::string_view name) const {
+    const auto found = std::ranges::find(lists_, name, &List::name);
+    return found == lists_.end() ? -1 : static_cast<int>(found - lists_.begin());
+}
+
+Vec3 PhXmBar::ListPosition(int index) const {
     const Vec3& list = lists_[index].position.value();
     const Vec3& origin = origin_.value();
-    return {position().x + origin.x + list.x, position().y + origin.y + list.y + label_y_, 0.0f};
+    return {position().x + origin.x + list.x, position().y + origin.y + list.y, 0.0f};
+}
+
+Vec3 PhXmBar::LabelPosition(int index) const {
+    const Vec3 list = ListPosition(index);
+    return {list.x, list.y + label_y_, 0.0f};
 }
 
 Vec3 PhXmBar::IconPosition(int index) const {
-    const Vec3& list = lists_[index].position.value();
-    const Vec3& origin = origin_.value();
+    const Vec3 list = ListPosition(index);
     const Vec3& icon = lists_[index].appear.position();
-    return {position().x + origin.x + list.x + icon.x, position().y + origin.y + list.y + icon.y,
-            0.0f};
+    return {list.x + icon.x, list.y + icon.y, 0.0f};
 }
 
 }  // namespace paf

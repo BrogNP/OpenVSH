@@ -17,13 +17,17 @@ class Startup {
 public:
     enum class Phase { Loading, XmbMissing, XmbShown };
 
-    Startup(paf::ViewTable& views, paf::JobQueue& jobs) : views_(views), jobs_(jobs) {}
+    // `boot_sequence` false goes straight to the XMB, for development.
+    Startup(paf::ViewTable& views, paf::JobQueue& jobs, bool boot_sequence = true)
+        : views_(views), jobs_(jobs), boot_sequence_done_(!boot_sequence) {}
 
     void Begin();
     Phase phase() const { return phase_; }
 
 private:
     void LoadBasePlugins();  // 0xD1F7C
+    void StartBootSequence(paf::View& render);  // 0xCD628
+    void OnBootSequenceDone();                  // 0xD01B4
     void TryGate();          // 0xCA06C
     void HandOff();          // 0xCF368
     void ShowXmb();          // 0xCD948
@@ -32,6 +36,8 @@ private:
     paf::JobQueue& jobs_;
     bool startup_job_pending_ = false;   // 0x70F182
     bool base_plugins_pending_ = false;  // 0x70F183
+    bool boot_sequence_running_ = false;  // 0x70F185
+    bool boot_sequence_done_;             // 0x70F181
     Phase phase_ = Phase::Loading;
 };
 

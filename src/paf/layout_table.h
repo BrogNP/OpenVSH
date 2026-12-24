@@ -2,6 +2,7 @@
 
 #include "paf/export.h"
 
+#include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <string>
@@ -28,6 +29,12 @@ public:
     float Grid(std::size_t index) const { return index < grid_.size() ? grid_[index] : 0.0f; }
     float Factor(std::size_t index) const {
         return index < factor_.size() ? factor_[index] : 0.0f;
+    }
+
+    // Sizes in widget styles: an id with a factor in its top half and a grid
+    // entry in its bottom half, and a value for the factor. 0x33FC30.
+    float Resolve(std::uint32_t id, float value) const {
+        return Factor(id >> 16) * value + Grid(id & 0xFFFF);
     }
 
 private:

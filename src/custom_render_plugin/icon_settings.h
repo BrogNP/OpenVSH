@@ -41,6 +41,13 @@ struct DayPhase {
 };
 DayPhase PhaseAt(float day_fraction);
 
+// How far a date is into the year.
+struct MonthPosition {
+    int month;       // from 0
+    float fraction;  // of that month
+};
+MonthPosition MonthAt(int month, int day);  // both from 1
+
 // Position in widgets/other/amb.bmp, whose columns are hours and rows months.
 struct TimeColour {
     float u, v;

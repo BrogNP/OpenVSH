@@ -1,9 +1,11 @@
 #include "custom_render_plugin/icon_renderer.h"
 
-#include "cxml/qrc.h"
-#include "paf/log.h"
-#include "platform/path_resolver.h"
+#include "custom_render_plugin/firmware_files.h"
+#include "custom_render_plugin/smooth.h"
+#include "platform/local_time.h"
 
+#include "capture_frag.h"
+#include "fullscreen_vert.h"
 #include "icon_frag.h"
 #include "icon_vert.h"
 
@@ -18,10 +20,10 @@
 namespace custom_render {
 namespace {
 
-using Bytes = std::vector<std::uint8_t>;
 using Vec4 = std::array<float, 4>;
 
 constexpr float kPi = std::numbers::pi_v<float>;
+constexpr int kCaptureSide = 128;  // 0x451C0
 
 // Matches shaders/icon_constants.glsl.
 struct IconConstants {
@@ -38,62 +40,6 @@ struct IconConstants {
     Vec4 background_ratio;
 };
 static_assert(sizeof(IconConstants) == 256);
-
-std::uint32_t Le32(const Bytes& data, std::size_t offset) {
-    if (offset + 4 > data.size()) throw std::runtime_error("the file is too short");
-    return data[offset] | data[offset + 1] << 8 | data[offset + 2] << 16 |
-           std::uint32_t{data[offset + 3]} << 24;
-}
-
-const Bytes& Need(const cxml::Qrc& qrc, std::string_view name) {
-    const Bytes* const file = qrc.Find(name);
-    if (!file) throw std::runtime_error(std::format("{} is missing", name));
-    return *file;
-}
-
-// Every texture here is an uncompressed DDS stored as B, G, R, A.
-Image ReadDds(const Bytes& file) {
-    constexpr std::size_t kHeader = 128;
-    if (Le32(file, 0) != 0x20534444 || Le32(file, 0x58) != 32 || Le32(file, 0x5C) != 0x00FF0000) {
-        throw std::runtime_error("unexpected DDS format");
-    }
-    Image image{Le32(file, 0x10), Le32(file, 0x0C), std::max(Le32(file, 0x1C), 1u), {}};
-    if (image.width == 0 || image.width > 4096 || image.height == 0 || image.height > 4096 ||
-        image.levels > 13) {
-        throw std::runtime_error("unreasonable DDS size");
-    }
-    std::size_t size = 0;
-    for (std::uint32_t i = 0; i < image.levels; ++i) {
-        size += std::size_t{4} * std::max(image.width >> i, 1u) * std::max(image.height >> i, 1u);
-    }
-    if (file.size() < kHeader + size) throw std::runtime_error("the DDS is cut short");
-    image.pixels.assign(file.begin() + kHeader, file.begin() + kHeader + size);
-    return image;
-}
-
-// An 8-bit BMP with a palette, stored bottom row first.
-Image ReadBmp(const Bytes& file) {
-    const std::uint32_t data = Le32(file, 0x0A);
-    Image image{Le32(file, 0x12), Le32(file, 0x16), 1, {}};
-    if (file[0] != 'B' || file[1] != 'M' || (Le32(file, 0x1C) & 0xFFFF) != 8 ||
-        Le32(file, 0x1E) != 0 || image.width == 0 || image.width > 256 || image.height == 0 ||
-        image.height > 256) {
-        throw std::runtime_error("unexpected BMP format");
-    }
-    const std::size_t palette = std::size_t{0x0E} + Le32(file, 0x0E);
-    const std::size_t pitch = (image.width + 3) & ~3u;
-    for (std::uint32_t y = image.height; y-- > 0;) {
-        for (std::uint32_t x = 0; x < image.width; ++x) {
-            const std::size_t at = data + y * pitch + x;
-            if (at >= file.size()) throw std::runtime_error("the BMP is cut short");
-            const std::uint32_t colour = Le32(file, palette + std::size_t{file[at]} * 4);
-            for (int shift = 0; shift < 32; shift += 8) {
-                image.pixels.push_back(static_cast<std::uint8_t>(colour >> shift));
-            }
-        }
-    }
-    return image;
-}
 
 // 0x3F7B4: bilinear, wrapping at the edges so December runs into January.
 std::array<float, 3> Sample(const Image& image, TimeColour at) {
@@ -137,20 +83,6 @@ std::array<Vec4, 3> LuminanceCurve(float glass) {
              {x0, x1, y2 / ((x2 - x0) * (x2 - x1)), 0.0f}}};
 }
 
-cxml::Qrc OpenArchive(const char* path) {
-    const platform::PathResolver* const resolver = platform::PathResolver::Current();
-    if (!resolver) throw std::runtime_error("no firmware folder");
-    const auto file = resolver->Read(path);
-    if (!file) throw std::runtime_error(file.error());
-    auto qrc = cxml::Qrc::Parse(*file);
-    if (!qrc) throw std::runtime_error(std::format("{}: {}", path, qrc.error()));
-    return std::move(*qrc);
-}
-
-gfx::TextureId Upload(gfx::Renderer& renderer, const Image& image) {
-    return renderer.CreateTexture(image.width, image.height, image.levels, image.pixels);
-}
-
 }  // namespace
 
 std::expected<IconAssets, std::string> IconAssets::Load() try {
@@ -184,14 +116,17 @@ IconRenderer::IconRenderer(gfx::Renderer& renderer, IconAssets assets)
     : pipeline_(renderer.CreatePipeline(icon_vert, icon_frag)),
       diffuse_(Upload(renderer, assets.diffuse)),
       environment_(Upload(renderer, assets.environment)),
-      // The firmware copies and blurs what is behind each icon. Until the wave
-      // exists that is always black.
-      background_(renderer.CreateTexture(1, 1, 1, std::array<std::uint8_t, 4>{0, 0, 0, 255})),
+      capture_pipeline_(
+          renderer.CreatePipeline(fullscreen_vert, capture_frag, gfx::Blend::None)),
       time_colours_(std::move(assets.time_colours)),
       settings_(std::move(assets.settings)) {
     for (int i = 1; i <= IconAssets::kIconCount; ++i) {
         icons_[i] = Upload(renderer, assets.icons[i]);
         has_icon_[i] = true;
+    }
+    for (int i = 0; i < kMaxCapture; ++i) {
+        const auto side = static_cast<std::uint32_t>(kCaptureSide * (i + 1));
+        captures_[i] = renderer.CreateTarget(gfx::Format::Bgra8, side, side);
     }
 }
 
@@ -200,20 +135,15 @@ bool IconRenderer::HasIcon(int number) const {
 }
 
 void IconRenderer::BeginFrame() {
-    const std::time_t now = std::time(nullptr);
-    std::tm local{};
-#if defined(_WIN32)
-    localtime_s(&local, &now);
-#else
-    localtime_r(&now, &local);
-#endif
+    const std::tm local = platform::LocalTime();
     const float day =
         static_cast<float>(local.tm_hour * 3600 + local.tm_min * 60 + local.tm_sec) / 86400.0f;
     // This is what the default theme does. Custom themes always use the night
     // set and no time colour or brightness curve.
     const DayPhase phase = PhaseAt(day);
     current_ = IconSettings::Blend(settings_.find(phase.from)->second,
-                                   settings_.find(phase.to)->second, phase.blend);
+                                   settings_.find(phase.to)->second,
+                                   Smoothstep(0.0f, 1.0f, phase.blend));
     time_colour_ = Sample(time_colours_, TimeColourAt(day, local.tm_mon + 1, local.tm_mday));
     frame_ = (frame_ + 1) % 700;
 }
@@ -246,18 +176,35 @@ void IconRenderer::Draw(paf::DrawContext& context, int number, const paf::Vec3& 
     c.exposure = {s(Setting::Expose), 0.0f, 0.0f, 0.0f};
     c.refract_params = {s(Setting::RefrR) * refraction, s(Setting::RefrG) * refraction,
                         s(Setting::RefrB) * refraction, s(Setting::RefrTweak)};
-    c.eye = {centre.x - 400.0f, centre.y, centre.z - kCameraDistance, scale};
+    // The camera as seen from the icon: the last row of the inverse of its matrix
+    // (0x40754), less the constant at 0x943A0.
+    c.eye = {-centre.x - 400.0f, -centre.y, kCameraDistance - centre.z, scale};
     c.env_rot = {std::cos(turn), std::sin(turn), 1.0f, 0.0f};
     c.shadow = {s(Setting::ShadowStren), s(Setting::ShadowX), s(Setting::ShadowY), 0.0f};
     c.luminance = LuminanceCurve(s(Setting::Glass));
     c.rect = {centre.x / (kScreenWidth / 2), centre.y / (kScreenHeight / 2),
               scale / (kScreenWidth / 2), scale / (kScreenHeight / 2)};
-    c.background_ratio = {static_cast<float>(context.width) / 128.0f,
-                          static_cast<float>(context.height) / 128.0f, mip_bias, 0.0f};
+    // 0x6FD80: the pixels around the icon, icons drawn before it included. They
+    // stay sharp: REFR BLUR picks a mipmap level, but the copy has only one.
+    const int scale_up =
+        std::clamp(static_cast<int>((context.height + 1079) / 1080), 1, kMaxCapture);
+    const float side = static_cast<float>(kCaptureSide * scale_up);
+    const float width = static_cast<float>(context.width);
+    const float height = static_cast<float>(context.height);
+    c.background_ratio = {width / side, height / side, mip_bias, 0.0f};
+    const float x = std::trunc(width * (c.rect[0] * 0.5f + 0.5f));
+    const float y = std::trunc(height * (c.rect[1] * 0.5f + 0.5f));  // from the bottom
+    const gfx::TextureId capture = captures_[scale_up - 1];
+    gfx::Draw& copy = context.list.emplace_back();
+    copy.pipeline = capture_pipeline_;
+    copy.target = capture;
+    copy.textures[0] = gfx::kScreen;
+    copy.SetConstants(Vec4{(x - side * 0.5f) / width, 1.0f - (y - side * 0.5f) / height,
+                           side / width, -side / height});
 
     gfx::Draw& draw = context.list.emplace_back();
     draw.pipeline = pipeline_;
-    draw.textures = {icons_[number], diffuse_, environment_, background_};
+    draw.textures = {icons_[number], diffuse_, environment_, capture};
     draw.SetConstants(c);
 }
 

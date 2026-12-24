@@ -37,7 +37,35 @@ At 64 pixels, font 5 has an ascent of 66.875 and a line height of 86.59375. The 
 
 The console renders through FreeType with no hinting and no embedded bitmaps (load flags `0xA`), and places each outline at a fraction of a pixel. Weight is 1 and slant 0 for the normal style. We use FreeType 2.13.3 the same way.
 
+## Position and line breaks
+
+`0x38DAD0` places text by its anchor (style `0x12`). The low digit is horizontal: 0 centre, 1 left, 2 right. The high digit is vertical: 0 middle, `0x10` top, `0x20` bottom, `0x30` first baseline, `0x40` last baseline.
+
+- Lines are **text size + line spacing** apart (`+0x208` is the size, from `0x37B998`), not one line height.
+- The middle anchor puts the top edge at half that height, rounded up and then rounded to a whole pixel. The height of a line does not depend on its glyphs, so text looks slightly low; rows make up for it with a 5 pixel offset.
+
+`0x393010` breaks lines. A character that would cross the width ends the line, and the break then moves back to the last allowed place:
+
+- after a character in the table at `0x6FB120` (space, hyphen and most punctuation), or after any character from U+0250 up, other than U+0386 to U+04FF, that is not in the table at `0x6FB158`
+- never before a character in the table at `0x6FB188`
+- not after a full stop unless the next character is also in the first table
+
+Without such a place the line is cut where it is full. Left-aligned text drops spaces at the end of a line.
+
+## Glow
+
+The glow behind a focused row's title is a second image, made from the coverage of each line (`0x3943A4`, `0x408544`) and drawn just before the text (`0x395B68`). Ported as `MakeTextGlow` in `src/paf/font.cpp`.
+
+1. Halve the image. Each pixel is the sum of four, divided by 4 as an integer (`0x407928`).
+2. Add 12 pixels on every side.
+3. Blur along rows, then columns, with 25 weights (`0x407440`, `0x407D7C`). Weight i, from −12 to 12, is exp(t² / −0.56) × 2.5 / √6.3616 with t = i × 2.355 / 12. The outermost weight is subtracted from all of them, and they are then scaled to a sum of 1.
+4. Multiply by 4, limit to 255 and drop the fraction.
+
+The rectangle has the same centre as the line's image and is 47 pixels wider and taller (`0x3953D4`). It cuts 1.5 / width from the left and right of the texture (`0x394ECC`). It is white, with normal alpha blending. Its opacity is strength (style `0x43`) × the text's opacity, and below 0.03 it is not drawn. When it glows is in [widgets.md](widgets.md).
+
+Not done: the fade at the ends of clipped text, which needs scrolling titles.
+
 ## Not done
 
 - The language is fixed to US English until the registry exists.
-- Theme fonts (families 3 to 5), the Chinese fonts, shadows and line wrapping.
+- Theme fonts (families 3 to 5), the Chinese fonts, shadows, wrapping for text that is not left aligned.

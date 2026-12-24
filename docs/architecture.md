@@ -14,7 +14,7 @@ Read from the 4.93 `vsh.elf` and `xmb_plugin`:
 
 ### How a plugin loads
 
-1. A worker thread loads the module and calls `module_start`, whose argument points to a `paf::Module*`. The plugin registers a table of four callbacks on it, normally as interface 1.
+1. A worker thread loads the module and calls `module_start`, whose argument points to a `paf::Module*`. The plugin registers a table of four callbacks on it, normally as interface 1. A module with several plugins registers one table for each, and the view's parameters say which to use.
 2. The same thread loads the RCO, then calls the first callback with the new view (`paf::View::View`, `0x00365AD0`).
 3. The main thread adds the view to the list, calls the second callback, then calls the function supplied by whoever requested the view.
 4. The fourth callback runs before the view is destroyed. When the third runs has not been traced.
@@ -44,8 +44,13 @@ In CMake, `vsh` sets `ENABLE_EXPORTS` and each plugin is a `MODULE` library link
 |---|---|
 | `src/paf` | PAF: modules, views, jobs, RCO files, timers, key repeat, layout tables, widgets |
 | `src/cxml` | QRC archives |
-| `src/custom_render_plugin` | `custom_render_plugin.sprx`: the category icons and their shaders |
+| `src/custom_render_plugin` | `custom_render_plugin.sprx`: the wave, sparkles, backdrop, icons and boot sequence |
+| `src/basic_plugins` | `basic_plugins.sprx`: only the entry of `system_plugin` that fades the background |
+| `src/raf` | `raf.sprx`: plays the boot logo from `coldboot.raf` |
 | `src/xmb_plugin` | `xmb_plugin.sprx`: the category bar |
+| `src/explore_plugin` | `explore_plugin.sprx`: the rows of every category but Settings |
+| `src/category_setting_plugin` | `category_setting_plugin.sprx`: the rows of Settings |
+| `src/xmbml` | Reader for the XML files that describe categories |
 | `src/vsh` | Startup sequence and frame loop |
 | `src/gfx` | Vulkan |
 | `src/platform` | Window, input, shared libraries and firmware paths |

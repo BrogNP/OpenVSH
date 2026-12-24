@@ -27,6 +27,9 @@ public:
     void SetInterface(int id, void* table);
     void* GetInterface(int id) const;  // null if not registered
 
+    // For plugins: loads through the shell's table. See ModuleTable::Load.
+    static std::shared_ptr<Module> Load(std::string_view path);
+
 private:
     friend class ModuleTable;
     explicit Module(std::string path);
@@ -40,7 +43,10 @@ private:
 // the last owner to let go stops and unloads it. vsh.elf: 0x369678.
 class PAF_API ModuleTable {
 public:
-    explicit ModuleTable(const platform::PathResolver& resolver) : resolver_(resolver) {}
+    explicit ModuleTable(const platform::PathResolver& resolver);
+    ~ModuleTable();
+    ModuleTable(const ModuleTable&) = delete;
+    ModuleTable& operator=(const ModuleTable&) = delete;
 
     // Null if the module is missing or refuses to start; the reason is logged.
     std::shared_ptr<Module> Load(std::string_view path);

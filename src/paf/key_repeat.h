@@ -35,6 +35,10 @@ struct KeyEvent {
 // Turns held buttons into key events. vsh.elf: PafPostPadKeycodes 0x428DE8.
 class PAF_API KeyRepeat {
 public:
+    // The shell's own, or null. It must outlive the widgets.
+    static KeyRepeat* Current();
+    static void SetCurrent(KeyRepeat* keys);
+
     static constexpr float kDefaultDelayMs = 296.0f;
     static constexpr float kDefaultIntervalMs = 46.0f;
 

@@ -1,0 +1,16 @@
+#pragma once
+
+#include "paf/xm_bar.h"
+
+namespace explore {
+
+// 'CAT0' of the explore_plugin view (table 0x27A440). Only one entry exists so
+// far.
+inline constexpr int kInterface = 0x43415430;
+struct Interface {
+    // Fills every category except Settings, starting with the selected one.
+    // 0x1BFD8.
+    void (*load)(paf::PhXmBar& bar);
+};
+
+}  // namespace explore

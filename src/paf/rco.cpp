@@ -18,7 +18,7 @@ constexpr int kMaxDepth = 64;
 constexpr std::size_t kMaxInflated = 256u << 20;
 
 // Header word indices.
-enum HeaderField { Version = 1, Compression = 3, MainTable = 4, Labels = 16, Images = 32 };
+enum HeaderField { Version = 1, Compression = 3, MainTable = 4, Labels = 16, Events = 18, Images = 32 };
 
 std::uint16_t Read16(Bytes data, std::size_t offset) {
     if (offset > data.size() || data.size() - offset < 2) throw std::runtime_error("truncated");
@@ -136,6 +136,10 @@ std::expected<Rco, std::string> Rco::Parse(std::span<const std::uint8_t> file) t
     TreeReader{image, field(Labels), field(Labels + 1), rco.nodes_}.Read(root, end, 0);
     const Bytes labels = Slice(image, field(Labels), field(Labels + 1));
     rco.labels_.assign(labels.begin(), labels.end());
+    if (field(Events) != kNone) {
+        const Bytes events = Slice(image, field(Events), field(Events + 1));
+        rco.events_.assign(events.begin(), events.end());
+    }
     // One block per language follows the tree: language, format, distance to the
     // next block, packed size, size.
     if (tree_end && rco.Find(TextLanguage)) {
@@ -216,6 +220,15 @@ std::expected<std::u16string, std::string> Rco::Text(std::uint16_t language,
     return std::unexpected(std::format("no text named {}", name));
 } catch (const std::exception& error) {
     return std::unexpected(std::string(error.what()));
+}
+
+// The step holds a reference: a kind, 0x400 for an event, then an offset.
+std::string Rco::EventName(const Node& step) const {
+    if (step.data.size() < 8 || step.U16(0) != 0x400) return {};
+    const std::uint32_t offset = step.U32(4);
+    if (offset >= events_.size()) return {};
+    const auto begin = events_.begin() + offset;
+    return {begin, std::find(begin, events_.end(), std::uint8_t{0})};
 }
 
 }  // namespace paf

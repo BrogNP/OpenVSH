@@ -23,6 +23,8 @@ namespace {
 
 constexpr std::uint32_t kFramesInFlight = 2;
 constexpr std::uint32_t kMaxDraws = 1024;  // per frame
+constexpr VkDeviceSize kMaxData = 2 * 1024 * 1024;  // per frame
+constexpr std::uint32_t kDataBinding = 1 + static_cast<std::uint32_t>(kMaxTextures);
 
 Renderer* g_current = nullptr;
 
@@ -30,6 +32,10 @@ void Check(VkResult result, const char* what) {
     if (result != VK_SUCCESS) {
         throw std::runtime_error(std::format("{} failed ({})", what, static_cast<int>(result)));
     }
+}
+
+VkFormat ToVulkan(Format format) {
+    return format == Format::Rgba16F ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_B8G8R8A8_UNORM;
 }
 
 VKAPI_ATTR VkBool32 VKAPI_CALL OnMessage(VkDebugUtilsMessageSeverityFlagBitsEXT,
@@ -50,12 +56,19 @@ struct Renderer::Impl {
         VkBuffer constants = VK_NULL_HANDLE;
         VkDeviceMemory constants_memory = VK_NULL_HANDLE;
         std::byte* mapped = nullptr;
+        VkBuffer data = VK_NULL_HANDLE;
+        VkDeviceMemory data_memory = VK_NULL_HANDLE;
+        std::byte* mapped_data = nullptr;
         VkDescriptorPool descriptors = VK_NULL_HANDLE;
     };
     struct Texture {
         VkImage image = VK_NULL_HANDLE;
         VkDeviceMemory memory = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
+        VkFormat format = VK_FORMAT_UNDEFINED;
+        VkExtent2D extent{};
+        bool is_target = false;
+        bool follows_screen = false;
     };
 
     platform::Window& window;
@@ -69,12 +82,12 @@ struct Renderer::Impl {
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     VkExtent2D extent{};
     std::vector<VkImage> images;
-    std::vector<VkImageView> views;
     std::vector<VkSemaphore> rendered;  // one per image, since present holds it
     std::array<Frame, kFramesInFlight> frames;
     std::uint32_t frame_index = 0;
     VkSurfaceFormatKHR format{};
     VkDeviceSize constants_stride = 0;
+    VkDeviceSize data_align = 1;
     VkSampler sampler = VK_NULL_HANDLE;
     VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
     VkPipelineLayout pipeline_layout = VK_NULL_HANDLE;
@@ -101,6 +114,8 @@ struct Renderer::Impl {
                 vkDestroyDescriptorPool(device, frame.descriptors, nullptr);
                 vkDestroyBuffer(device, frame.constants, nullptr);
                 vkFreeMemory(device, frame.constants_memory, nullptr);
+                vkDestroyBuffer(device, frame.data, nullptr);
+                vkFreeMemory(device, frame.data_memory, nullptr);
                 vkDestroyFence(device, frame.done, nullptr);
                 vkDestroySemaphore(device, frame.acquired, nullptr);
                 vkDestroyCommandPool(device, frame.pool, nullptr);
@@ -124,6 +139,9 @@ struct Renderer::Impl {
         PickFormat();
         CreateLayouts();
         for (Frame& frame : frames) CreateFrame(frame);
+        // kScreen and kNoTexture.
+        CreateTarget(Format::Bgra8, window.size(), true);
+        CreateTexture(1, 1, 1, std::array<std::uint8_t, 4>{});
     }
 
     void CreateInstance() {
@@ -258,8 +276,12 @@ struct Renderer::Impl {
         void* mapped = nullptr;
         Check(vkMapMemory(device, frame.constants_memory, 0, size, 0, &mapped), "mapping memory");
         frame.mapped = static_cast<std::byte*>(mapped);
-        const std::array<VkDescriptorPoolSize, 2> sizes{
+        CreateBuffer(kMaxData, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, frame.data, frame.data_memory);
+        Check(vkMapMemory(device, frame.data_memory, 0, kMaxData, 0, &mapped), "mapping memory");
+        frame.mapped_data = static_cast<std::byte*>(mapped);
+        const std::array<VkDescriptorPoolSize, 3> sizes{
             {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kMaxDraws},
+             {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxDraws},
              {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
               kMaxDraws * static_cast<std::uint32_t>(kMaxTextures)}}};
         VkDescriptorPoolCreateInfo descriptors{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -304,13 +326,14 @@ struct Renderer::Impl {
         Check(vkBindBufferMemory(device, buffer, memory, 0), "binding a buffer");
     }
 
-    // One layout serves every pipeline: constants, then the textures.
+    // One layout serves every pipeline: constants, the textures, then data.
     void CreateLayouts() {
         VkPhysicalDeviceProperties properties;
         vkGetPhysicalDeviceProperties(gpu, &properties);
         const VkDeviceSize align =
             std::max<VkDeviceSize>(properties.limits.minUniformBufferOffsetAlignment, 1);
         constants_stride = (kMaxConstants + align - 1) / align * align;
+        data_align = std::max<VkDeviceSize>(properties.limits.minStorageBufferOffsetAlignment, 1);
 
         VkSamplerCreateInfo sampling{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
         sampling.magFilter = VK_FILTER_LINEAR;
@@ -322,11 +345,13 @@ struct Renderer::Impl {
         sampling.maxLod = VK_LOD_CLAMP_NONE;
         Check(vkCreateSampler(device, &sampling, nullptr, &sampler), "creating a sampler");
 
-        std::array<VkDescriptorSetLayoutBinding, 1 + kMaxTextures> bindings{};
+        std::array<VkDescriptorSetLayoutBinding, kDataBinding + 1> bindings{};
         for (std::uint32_t i = 0; i < bindings.size(); ++i) {
             bindings[i].binding = i;
-            bindings[i].descriptorType = i ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
-                                           : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            bindings[i].descriptorType = i == 0 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
+                                         : i == kDataBinding
+                                             ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
+                                             : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             bindings[i].descriptorCount = 1;
             bindings[i].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
         }
@@ -348,6 +373,55 @@ struct Renderer::Impl {
         vkFreeMemory(device, texture.memory, nullptr);
     }
 
+    void CreateImage(Texture& texture, std::uint32_t levels, VkImageUsageFlags usage) const {
+        VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        info.imageType = VK_IMAGE_TYPE_2D;
+        info.format = texture.format;
+        info.extent = {texture.extent.width, texture.extent.height, 1};
+        info.mipLevels = levels;
+        info.arrayLayers = 1;
+        info.samples = VK_SAMPLE_COUNT_1_BIT;
+        info.usage = usage;
+        Check(vkCreateImage(device, &info, nullptr, &texture.image), "creating a texture");
+        VkMemoryRequirements needs;
+        vkGetImageMemoryRequirements(device, texture.image, &needs);
+        texture.memory = Allocate(needs, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        Check(vkBindImageMemory(device, texture.image, texture.memory, 0), "binding a texture");
+        VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        view.image = texture.image;
+        view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        view.format = info.format;
+        view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1};
+        Check(vkCreateImageView(device, &view, nullptr, &texture.view), "creating a texture view");
+    }
+
+    TextureId CreateTarget(Format wanted, platform::Extent size, bool follows_screen) {
+        Texture& texture = textures.emplace_back();
+        texture.format = ToVulkan(wanted);
+        texture.extent = {std::max(size.width, 1u), std::max(size.height, 1u)};
+        texture.is_target = true;
+        texture.follows_screen = follows_screen;
+        FillTarget(texture);
+        return static_cast<TextureId>(textures.size() - 1);
+    }
+
+    // Targets rest in the layout that shaders read.
+    void FillTarget(Texture& texture) const {
+        CreateImage(texture, 1,
+                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        Submit([&](VkCommandBuffer commands) {
+            Transition(commands, texture.image, VK_IMAGE_LAYOUT_UNDEFINED,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            const VkClearColorValue black{};
+            const VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            vkCmdClearColorImage(commands, texture.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                 &black, 1, &all);
+            Transition(commands, texture.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        });
+    }
+
     TextureId CreateTexture(std::uint32_t width, std::uint32_t height, std::uint32_t levels,
                             std::span<const std::uint8_t> pixels) {
         std::vector<VkBufferImageCopy> copies;
@@ -366,31 +440,13 @@ struct Renderer::Impl {
 
         // Kept in `textures` from the start, so a failure below cannot leak it.
         Texture& texture = textures.emplace_back();
-        VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-        info.imageType = VK_IMAGE_TYPE_2D;
-        info.format = VK_FORMAT_B8G8R8A8_UNORM;
-        info.extent = {width, height, 1};
-        info.mipLevels = levels;
-        info.arrayLayers = 1;
-        info.samples = VK_SAMPLE_COUNT_1_BIT;
-        info.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-        Check(vkCreateImage(device, &info, nullptr, &texture.image), "creating a texture");
-        VkMemoryRequirements needs;
-        vkGetImageMemoryRequirements(device, texture.image, &needs);
-        texture.memory = Allocate(needs, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        Check(vkBindImageMemory(device, texture.image, texture.memory, 0), "binding a texture");
-        VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-        view.image = texture.image;
-        view.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        view.format = info.format;
-        view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1};
-        Check(vkCreateImageView(device, &view, nullptr, &texture.view), "creating a texture view");
+        texture.format = VK_FORMAT_B8G8R8A8_UNORM;
+        texture.extent = {width, height};
+        CreateImage(texture, levels, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
 
         VkBuffer staging = VK_NULL_HANDLE;
         VkDeviceMemory staging_memory = VK_NULL_HANDLE;
-        VkCommandPool pool = VK_NULL_HANDLE;
         const auto clean_up = [&] {
-            vkDestroyCommandPool(device, pool, nullptr);
             vkDestroyBuffer(device, staging, nullptr);
             vkFreeMemory(device, staging_memory, nullptr);
         };
@@ -399,7 +455,15 @@ struct Renderer::Impl {
             void* mapped = nullptr;
             Check(vkMapMemory(device, staging_memory, 0, offset, 0, &mapped), "mapping memory");
             std::memcpy(mapped, pixels.data(), pixels.size());
-            Upload(texture.image, levels, staging, copies, pool);
+            Submit([&](VkCommandBuffer commands) {
+                Transition(commands, texture.image, VK_IMAGE_LAYOUT_UNDEFINED,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                vkCmdCopyBufferToImage(commands, staging, texture.image,
+                                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                       static_cast<std::uint32_t>(copies.size()), copies.data());
+                Transition(commands, texture.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            });
         } catch (...) {
             clean_up();
             throw;
@@ -408,55 +472,39 @@ struct Renderer::Impl {
         return static_cast<TextureId>(textures.size() - 1);
     }
 
-    // Waits for the copy: textures are only made while loading.
-    void Upload(VkImage image, std::uint32_t levels, VkBuffer from,
-                std::span<const VkBufferImageCopy> copies, VkCommandPool& pool) const {
+    // Runs commands and waits for them. Only for loading and resizing.
+    template <typename Record>
+    void Submit(Record&& record) const {
+        VkCommandPool pool = VK_NULL_HANDLE;
         VkCommandPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
         pool_info.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
         pool_info.queueFamilyIndex = family;
         Check(vkCreateCommandPool(device, &pool_info, nullptr, &pool), "creating a command pool");
-        VkCommandBufferAllocateInfo allocate{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-        allocate.commandPool = pool;
-        allocate.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        allocate.commandBufferCount = 1;
-        VkCommandBuffer commands = VK_NULL_HANDLE;
-        Check(vkAllocateCommandBuffers(device, &allocate, &commands),
-              "allocating a command buffer");
-        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        Check(vkBeginCommandBuffer(commands, &begin), "starting a command buffer");
-
-        VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-        barrier.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-        barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-        barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.image = image;
-        barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1};
-        VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-        dependency.imageMemoryBarrierCount = 1;
-        dependency.pImageMemoryBarriers = &barrier;
-        vkCmdPipelineBarrier2(commands, &dependency);
-        vkCmdCopyBufferToImage(commands, from, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                               static_cast<std::uint32_t>(copies.size()), copies.data());
-        barrier.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-        barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-        barrier.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-        barrier.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-        barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        vkCmdPipelineBarrier2(commands, &dependency);
-        Check(vkEndCommandBuffer(commands), "finishing a command buffer");
-
-        VkCommandBufferSubmitInfo submitted{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
-        submitted.commandBuffer = commands;
-        VkSubmitInfo2 submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
-        submit.commandBufferInfoCount = 1;
-        submit.pCommandBufferInfos = &submitted;
-        Check(vkQueueSubmit2(queue, 1, &submit, VK_NULL_HANDLE), "uploading a texture");
-        Check(vkQueueWaitIdle(queue), "uploading a texture");
+        try {
+            VkCommandBufferAllocateInfo allocate{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+            allocate.commandPool = pool;
+            allocate.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+            allocate.commandBufferCount = 1;
+            VkCommandBuffer commands = VK_NULL_HANDLE;
+            Check(vkAllocateCommandBuffers(device, &allocate, &commands),
+                  "allocating a command buffer");
+            VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+            begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            Check(vkBeginCommandBuffer(commands, &begin), "starting a command buffer");
+            record(commands);
+            Check(vkEndCommandBuffer(commands), "finishing a command buffer");
+            VkCommandBufferSubmitInfo submitted{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+            submitted.commandBuffer = commands;
+            VkSubmitInfo2 submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+            submit.commandBufferInfoCount = 1;
+            submit.pCommandBufferInfos = &submitted;
+            Check(vkQueueSubmit2(queue, 1, &submit, VK_NULL_HANDLE), "submitting commands");
+            Check(vkQueueWaitIdle(queue), "submitting commands");
+        } catch (...) {
+            vkDestroyCommandPool(device, pool, nullptr);
+            throw;
+        }
+        vkDestroyCommandPool(device, pool, nullptr);
     }
 
     VkShaderModule CreateShader(std::span<const std::uint32_t> code) const {
@@ -469,7 +517,8 @@ struct Renderer::Impl {
     }
 
     PipelineId CreatePipeline(std::span<const std::uint32_t> vertex,
-                              std::span<const std::uint32_t> fragment) {
+                              std::span<const std::uint32_t> fragment, Blend mode,
+                              Format target_format) {
         std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
         for (auto& stage : stages) {
             stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -494,11 +543,13 @@ struct Renderer::Impl {
             VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
         samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
         VkPipelineColorBlendAttachmentState blend{};
-        blend.blendEnable = VK_TRUE;
-        blend.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-        blend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-        blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-        blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        const VkBlendFactor from =
+            mode == Blend::Alpha ? VK_BLEND_FACTOR_SRC_ALPHA : VK_BLEND_FACTOR_ONE;
+        const VkBlendFactor onto =
+            mode == Blend::Alpha ? VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA : VK_BLEND_FACTOR_ONE;
+        blend.blendEnable = mode != Blend::None;
+        blend.srcColorBlendFactor = blend.srcAlphaBlendFactor = from;
+        blend.dstColorBlendFactor = blend.dstAlphaBlendFactor = onto;
         blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                                VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
         VkPipelineColorBlendStateCreateInfo blending{
@@ -513,7 +564,8 @@ struct Renderer::Impl {
         dynamic.pDynamicStates = dynamic_states.data();
         VkPipelineRenderingCreateInfo target{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
         target.colorAttachmentCount = 1;
-        target.pColorAttachmentFormats = &format.format;
+        const VkFormat attachment = ToVulkan(target_format);
+        target.pColorAttachmentFormats = &attachment;
 
         VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
         info.pNext = &target;
@@ -562,9 +614,7 @@ struct Renderer::Impl {
     }
 
     void DestroyImages() {
-        for (const VkImageView view : views) vkDestroyImageView(device, view, nullptr);
         for (const VkSemaphore semaphore : rendered) vkDestroySemaphore(device, semaphore, nullptr);
-        views.clear();
         rendered.clear();
     }
 
@@ -593,7 +643,7 @@ struct Renderer::Impl {
         info.imageColorSpace = format.colorSpace;
         info.imageExtent = size;
         info.imageArrayLayers = 1;
-        info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        info.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
         info.preTransform = caps.currentTransform;
         info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
@@ -606,40 +656,64 @@ struct Renderer::Impl {
         if (old) vkDestroySwapchainKHR(device, old, nullptr);
         swapchain = created;
         extent = size;
+        for (Texture& texture : textures) {
+            if (!texture.follows_screen || (texture.extent.width == size.width &&
+                                            texture.extent.height == size.height)) {
+                continue;
+            }
+            DestroyTexture(texture);
+            texture.view = VK_NULL_HANDLE;
+            texture.image = VK_NULL_HANDLE;
+            texture.memory = VK_NULL_HANDLE;
+            texture.extent = size;
+            FillTarget(texture);
+        }
 
         std::uint32_t count = 0;
         vkGetSwapchainImagesKHR(device, swapchain, &count, nullptr);
         images.resize(count);
         vkGetSwapchainImagesKHR(device, swapchain, &count, images.data());
-        for (const VkImage image : images) {
-            VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-            view.image = image;
-            view.viewType = VK_IMAGE_VIEW_TYPE_2D;
-            view.format = format.format;
-            view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            views.push_back(VK_NULL_HANDLE);
-            Check(vkCreateImageView(device, &view, nullptr, &views.back()),
-                  "creating an image view");
-            rendered.push_back(CreateSemaphoreHandle());
-        }
+        for (std::uint32_t i = 0; i < count; ++i) rendered.push_back(CreateSemaphoreHandle());
         stale = false;
         return true;
     }
 
     static void Transition(VkCommandBuffer commands, VkImage image, VkImageLayout from,
                            VkImageLayout to) {
-        const bool to_draw = to == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        // What touches an image while it is in a layout.
+        struct Use {
+            VkPipelineStageFlags2 stage;
+            VkAccessFlags2 access;
+        };
+        const auto use = [](VkImageLayout layout) -> Use {
+            switch (layout) {
+                case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
+                    return {VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                            VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT |
+                                VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT};
+                case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
+                    return {VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT};
+                case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:
+                    return {VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT};
+                case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
+                    return {VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT};
+                default:
+                    // Matches the stage that waits for the acquired image.
+                    return {VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, 0};
+            }
+        };
         VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-        barrier.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-        barrier.srcAccessMask = to_draw ? 0 : VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
-        barrier.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-        barrier.dstAccessMask = to_draw ? VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT : 0;
+        barrier.srcStageMask = use(from).stage;
+        barrier.srcAccessMask = use(from).access;
+        barrier.dstStageMask = use(to).stage;
+        barrier.dstAccessMask = use(to).access;
         barrier.oldLayout = from;
         barrier.newLayout = to;
         barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barrier.image = image;
-        barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, 1};
         VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
         dependency.imageMemoryBarrierCount = 1;
         dependency.pImageMemoryBarriers = &barrier;
@@ -666,53 +740,109 @@ struct Renderer::Impl {
         vkCmdClearAttachments(commands, 1, &clear, 1, &rect);
     }
 
-    void DrawAll(const Frame& frame, const DrawList& draws) const {
-        if (draws.empty()) return;
-        const VkCommandBuffer commands = frame.commands;
-        const VkViewport viewport{0.0f, 0.0f, static_cast<float>(extent.width),
-                                  static_cast<float>(extent.height), 0.0f, 1.0f};
-        const VkRect2D scissor{{0, 0}, extent};
+    void BeginTarget(VkCommandBuffer commands, const Texture& target, bool clear) const {
+        Transition(commands, target.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        VkRenderingAttachmentInfo colour{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        colour.imageView = target.view;
+        colour.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        colour.loadOp = clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+        colour.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        rendering.renderArea.extent = target.extent;
+        rendering.layerCount = 1;
+        rendering.colorAttachmentCount = 1;
+        rendering.pColorAttachments = &colour;
+        vkCmdBeginRendering(commands, &rendering);
+        const VkViewport viewport{0.0f, 0.0f, static_cast<float>(target.extent.width),
+                                  static_cast<float>(target.extent.height), 0.0f, 1.0f};
+        const VkRect2D scissor{{0, 0}, target.extent};
         vkCmdSetViewport(commands, 0, 1, &viewport);
         vkCmdSetScissor(commands, 0, 1, &scissor);
-        if (draws.size() > kMaxDraws) throw std::runtime_error("too many draws in one frame");
-        for (std::size_t i = 0; i < draws.size(); ++i) {
-            const Draw& draw = draws[i];
-            const VkDeviceSize offset = constants_stride * i;
-            std::memcpy(frame.mapped + offset, draw.constants.data(), draw.constants.size());
+    }
 
-            VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-            allocate.descriptorPool = frame.descriptors;
-            allocate.descriptorSetCount = 1;
-            allocate.pSetLayouts = &set_layout;
-            VkDescriptorSet set = VK_NULL_HANDLE;
-            Check(vkAllocateDescriptorSets(device, &allocate, &set), "allocating descriptors");
-            const VkDescriptorBufferInfo buffer{frame.constants, offset, kMaxConstants};
-            std::array<VkDescriptorImageInfo, kMaxTextures> sampled{};
-            std::array<VkWriteDescriptorSet, 1 + kMaxTextures> writes{};
-            for (std::uint32_t w = 0; w < writes.size(); ++w) {
-                writes[w].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-                writes[w].dstSet = set;
-                writes[w].dstBinding = w;
-                writes[w].descriptorCount = 1;
-                if (w == 0) {
-                    writes[w].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-                    writes[w].pBufferInfo = &buffer;
-                    continue;
-                }
-                const auto texture = static_cast<std::size_t>(draw.textures[w - 1]);
-                sampled[w - 1] = {sampler, textures.at(texture).view,
+    static void EndTarget(VkCommandBuffer commands, const Texture& target) {
+        vkCmdEndRendering(commands);
+        Transition(commands, target.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+
+    // The draw's constants, textures and data, copied into this frame's buffers.
+    VkDescriptorSet Bind(const Frame& frame, const Draw& draw, std::size_t index,
+                         VkDeviceSize& data_used) const {
+        const VkDeviceSize offset = constants_stride * index;
+        std::memcpy(frame.mapped + offset, draw.constants.data(), draw.constants.size());
+        const VkDeviceSize data_offset = data_used;
+        if (draw.data.size() > kMaxData - data_offset) {
+            throw std::runtime_error("too much data in one frame");
+        }
+        if (!draw.data.empty()) {
+            std::memcpy(frame.mapped_data + data_offset, draw.data.data(), draw.data.size());
+            data_used = std::min(kMaxData - data_align,
+                                 (data_offset + draw.data.size() + data_align - 1) / data_align *
+                                     data_align);
+        }
+
+        VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        allocate.descriptorPool = frame.descriptors;
+        allocate.descriptorSetCount = 1;
+        allocate.pSetLayouts = &set_layout;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        Check(vkAllocateDescriptorSets(device, &allocate, &set), "allocating descriptors");
+        const VkDescriptorBufferInfo constants{frame.constants, offset, kMaxConstants};
+        const VkDescriptorBufferInfo data{frame.data, data_offset,
+                                          std::max<VkDeviceSize>(draw.data.size(), 4)};
+        std::array<VkDescriptorImageInfo, kMaxTextures> sampled{};
+        std::array<VkWriteDescriptorSet, kDataBinding + 1> writes{};
+        for (std::uint32_t w = 0; w < writes.size(); ++w) {
+            writes[w].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[w].dstSet = set;
+            writes[w].dstBinding = w;
+            writes[w].descriptorCount = 1;
+            if (w == 0) {
+                writes[w].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+                writes[w].pBufferInfo = &constants;
+            } else if (w == kDataBinding) {
+                writes[w].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                writes[w].pBufferInfo = &data;
+            } else {
+                const TextureId id = draw.textures[w - 1];
+                if (id == draw.target) throw std::runtime_error("a draw reads its own target");
+                sampled[w - 1] = {sampler, textures.at(static_cast<std::size_t>(id)).view,
                                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
                 writes[w].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
                 writes[w].pImageInfo = &sampled[w - 1];
             }
-            vkUpdateDescriptorSets(device, static_cast<std::uint32_t>(writes.size()),
-                                   writes.data(), 0, nullptr);
+        }
+        vkUpdateDescriptorSets(device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0,
+                               nullptr);
+        return set;
+    }
+
+    void DrawAll(const Frame& frame, std::span<const Marker> markers, const DrawList& draws) const {
+        if (draws.size() > kMaxDraws) throw std::runtime_error("too many draws in one frame");
+        const VkCommandBuffer commands = frame.commands;
+        VkDeviceSize data_used = 0;
+        const Texture* target = &textures.front();
+        BeginTarget(commands, *target, true);
+        for (const Marker& marker : markers) DrawMarker(commands, marker);
+        for (std::size_t i = 0; i < draws.size(); ++i) {
+            const Draw& draw = draws[i];
+            const Texture& wanted = textures.at(static_cast<std::size_t>(draw.target));
+            if (!wanted.is_target) throw std::runtime_error("a draw goes to a plain texture");
+            if (&wanted != target || draw.clear) {
+                EndTarget(commands, *target);
+                target = &wanted;
+                BeginTarget(commands, *target, draw.clear);
+            }
+            const VkDescriptorSet set = Bind(frame, draw, i, data_used);
             vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS,
                               pipelines.at(static_cast<std::size_t>(draw.pipeline)));
             vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout, 0,
                                     1, &set, 0, nullptr);
-            vkCmdDraw(commands, 4, 1, 0, 0);
+            vkCmdDraw(commands, draw.vertices, draw.instances, 0, 0);
         }
+        EndTarget(commands, *target);
     }
 
     void Record(const Frame& frame, std::uint32_t image, std::span<const Marker> markers,
@@ -721,24 +851,23 @@ struct Renderer::Impl {
         VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         Check(vkBeginCommandBuffer(commands, &begin), "starting a command buffer");
+        DrawAll(frame, markers, draws);
+
+        // The finished screen, texel for texel.
+        const VkImage screen = textures.front().image;
+        Transition(commands, screen, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         Transition(commands, images[image], VK_IMAGE_LAYOUT_UNDEFINED,
-                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-        VkRenderingAttachmentInfo colour{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-        colour.imageView = views[image];
-        colour.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        colour.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        colour.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        colour.clearValue.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
-        VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
-        rendering.renderArea.extent = extent;
-        rendering.layerCount = 1;
-        rendering.colorAttachmentCount = 1;
-        rendering.pColorAttachments = &colour;
-        vkCmdBeginRendering(commands, &rendering);
-        for (const Marker& marker : markers) DrawMarker(commands, marker);
-        DrawAll(frame, draws);
-        vkCmdEndRendering(commands);
-        Transition(commands, images[image], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkImageBlit region{};
+        region.srcSubresource = region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        region.srcOffsets[1] = region.dstOffsets[1] = {static_cast<std::int32_t>(extent.width),
+                                                       static_cast<std::int32_t>(extent.height), 1};
+        vkCmdBlitImage(commands, screen, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, images[image],
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_NEAREST);
+        Transition(commands, screen, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        Transition(commands, images[image], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
         Check(vkEndCommandBuffer(commands), "finishing a command buffer");
     }
@@ -769,7 +898,7 @@ struct Renderer::Impl {
 
         VkSemaphoreSubmitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
         wait.semaphore = frame.acquired;
-        wait.stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        wait.stageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
         VkSemaphoreSubmitInfo signal = wait;
         signal.semaphore = rendered[image];
         VkCommandBufferSubmitInfo commands{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
@@ -802,7 +931,7 @@ struct Renderer::Impl {
 
 Renderer::Renderer(platform::Window& window) : impl_(std::make_unique<Impl>(window)) {
     impl_->Initialise();
-    impl_->sprite = impl_->CreatePipeline(sprite_vert, sprite_frag);
+    impl_->sprite = impl_->CreatePipeline(sprite_vert, sprite_frag, Blend::Alpha, Format::Bgra8);
     g_current = this;
 }
 Renderer::~Renderer() { g_current = nullptr; }
@@ -813,9 +942,18 @@ TextureId Renderer::CreateTexture(std::uint32_t width, std::uint32_t height, std
     return impl_->CreateTexture(width, height, levels, pixels);
 }
 
+TextureId Renderer::CreateTarget(Format format, std::uint32_t width, std::uint32_t height) {
+    return impl_->CreateTarget(format, {width, height}, false);
+}
+
+TextureId Renderer::CreateScreenTarget(Format format) {
+    return impl_->CreateTarget(format, impl_->window.size(), true);
+}
+
 PipelineId Renderer::CreatePipeline(std::span<const std::uint32_t> vertex,
-                                    std::span<const std::uint32_t> fragment) {
-    return impl_->CreatePipeline(vertex, fragment);
+                                    std::span<const std::uint32_t> fragment, Blend blend,
+                                    Format target) {
+    return impl_->CreatePipeline(vertex, fragment, blend, target);
 }
 
 PipelineId Renderer::SpritePipeline() const { return impl_->sprite; }

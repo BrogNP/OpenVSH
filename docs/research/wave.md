@@ -24,6 +24,18 @@ These come from Nagare's own notes and source. We have not measured them indepen
 
 Nagare also has its own additions, such as a disco ball, bloom and auto exposure. OpenVSH leaves these out.
 
+## What we did about them
+
+`src/custom_render_plugin` holds the port. It differs from the table above as follows:
+
+- The start comes from the user's firmware, and all textures come from `lines.qrc`. Nothing is fitted.
+- Icons disturb the sparkles as they move, and so do menu steps. The Settings rows do not send menu steps yet, because `category_setting_plugin` has not been traced that far.
+- The filtering of glare and wave buffers follows Nagare and has not been compared with a console.
+
+Tests cover the settings reader, the lookup tables, the clock, the projection, and that the same start always gives the same wave. The picture has been checked by eye at several times of day and in two months. It has not been compared with a console or RPCS3.
+
+Not done: the settings for music and games, themes, and the motion sensors.
+
 ## Integration
 
 Port the simulation and shaders to C++23 and Vulkan, rather than linking the Rust library. That keeps one renderer and one device, and avoids the egui, winit and wgpu dependencies. Check the port by comparing its line state and mesh with Nagare's for the same inputs.
@@ -46,4 +58,4 @@ The user's 4.93 `vsh/resource/qgl/lines.qrc` (SHA-256 `dc6f6e303a930d03cb110c7dc
 
 In the decrypted 4.93 `custom_render_plugin.sprx.elf`, at `0x97C18`: 361 positions, followed at `0x98D04` by 361 velocities. Each is three big-endian 32-bit floats, 8,664 bytes in total. This replaces Nagare's generated start.
 
-A local copy is in `local/fw493/wave_lines_start.bin`. It is firmware data, so do not commit it.
+`tools/extract_wave_start.py` writes it to `local/fw493/wave_lines_start.bin`. The build copies it beside our plugin as `custom_render_plugin.wave`. It is firmware data, so do not commit it.

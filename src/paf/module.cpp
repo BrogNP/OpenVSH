@@ -7,6 +7,11 @@
 #include <filesystem>
 
 namespace paf {
+namespace {
+
+ModuleTable* g_modules = nullptr;
+
+}  // namespace
 
 Module::Module(std::string path) : path_(std::move(path)) {}
 
@@ -21,6 +26,16 @@ void* Module::GetInterface(int id) const {
     const auto found = interfaces_.find(id);
     return found == interfaces_.end() ? nullptr : found->second;
 }
+
+std::shared_ptr<Module> Module::Load(std::string_view path) {
+    return g_modules ? g_modules->Load(path) : nullptr;
+}
+
+ModuleTable::ModuleTable(const platform::PathResolver& resolver) : resolver_(resolver) {
+    g_modules = this;
+}
+
+ModuleTable::~ModuleTable() { g_modules = nullptr; }
 
 std::shared_ptr<Module> ModuleTable::Load(std::string_view path) {
     const std::lock_guard lock(mutex_);

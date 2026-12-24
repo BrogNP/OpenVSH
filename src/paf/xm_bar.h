@@ -1,6 +1,7 @@
 #pragma once
 
 #include "paf/widget.h"
+#include "paf/xm_list.h"
 
 #include <functional>
 #include <memory>
@@ -42,7 +43,7 @@ private:
 };
 
 // The row of categories, `xmenu` in xmb_plugin_normal.rco. Each category is a
-// list; items inside the lists are not implemented yet.
+// list of rows, and only the selected one shows them.
 // vsh.elf: constructor 0x3AEE84, OnKeycode 0x3AF01C.
 class PAF_API PhXmBar : public PhWidget {
 public:
@@ -60,12 +61,22 @@ public:
     // Removes a category, unless it is the last one. 0x3AECF0.
     void DeleteList(int index);
 
+    // Fades every category and the current rows. A duration of 0 applies at once.
+    // 0x3ACAFC and 0x3ACAE4.
+    void ShowFade(float duration_ms, const FrameClock& clock) { SetFade(1.0f, duration_ms, clock); }
+    void HideFade(float duration_ms, const FrameClock& clock) { SetFade(0.0f, duration_ms, clock); }
+
     int count() const { return static_cast<int>(lists_.size()); }
     int current() const { return current_; }
     const std::string& list_name(int index) const { return lists_[index].name; }
+    // The rows of a category. Valid until the category is deleted.
+    PhXmList& items(int index) { return *lists_[index].items; }
+    const PhXmList& items(int index) const { return *lists_[index].items; }
+    // The category with this name, or -1.
+    int FindList(std::string_view name) const;
     Vec3 IconPosition(int index) const;  // centre, in layout space
     Vec3 IconSize(int index) const { return lists_[index].appear.size(); }
-    float IconAlpha(int index) const { return lists_[index].appear.DrawnAlpha(); }
+    float IconAlpha(int index) const { return lists_[index].appear.DrawnAlpha() * fade_; }
     void SetIcon(int index, std::unique_ptr<CustomDraw> icon);
     void SetTexture(int index, gfx::TextureId texture);
 
@@ -78,7 +89,7 @@ public:
     void SetLabel(int index, const Label& label) { lists_[index].label = label; }
     float label_size() const { return label_size_; }
     Vec3 LabelPosition(int index) const;  // middle of the baseline, in layout space
-    float LabelAlpha(int index) const { return lists_[index].appear.DrawnLabelAlpha(); }
+    float LabelAlpha(int index) const { return lists_[index].appear.DrawnLabelAlpha() * fade_; }
 
     // onCursorMove (0x80005): the new category, then the old one.
     std::function<void(int, int)> on_cursor_move;
@@ -88,18 +99,25 @@ private:
         std::string name;
         AnimatedPosition position;  // relative to origin_
         XmListAppear appear;
+        std::unique_ptr<PhXmList> items;
         std::unique_ptr<CustomDraw> icon;
         std::optional<gfx::TextureId> texture;
         std::optional<Label> label;
     };
 
+    Vec3 ListPosition(int index) const;  // in layout space
     float ListX(int index) const;
     void Jump(int index);  // 0x3ADB30
+    void SetFade(float alpha, float duration_ms, const FrameClock& clock);  // 0x3ACA08
     void Scroll(int step, float duration_ms, const FrameClock& clock);
 
     std::vector<List> lists_;
     AnimatedPosition origin_;  // "xmbar_orig", which slides under a fixed focus point
     int current_ = 0;
+    float fade_ = 1.0f;
+    float fade_from_ = 1.0f;
+    float fade_target_ = 1.0f;
+    std::optional<PhTimer> fade_timer_;
     float spacing_;    // factor 10
     float gap_left_;   // factor 11, extra distance for lists before the current one
     float gap_right_;  // factor 12, the same for lists after it

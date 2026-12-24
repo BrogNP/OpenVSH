@@ -16,6 +16,14 @@ struct Marker {
     float shade;  // grey level, 0 to 1
 };
 
+enum class Format { Bgra8, Rgba16F };
+
+enum class Blend {
+    None,   // replaces what is there
+    Alpha,  // by the source's alpha
+    Add,    // one, one
+};
+
 // Owns the Vulkan device and swapchain. Main thread only. Textures and
 // pipelines live as long as the renderer.
 class PAF_API Renderer {
@@ -32,9 +40,14 @@ public:
     // `pixels` holds every level as tightly packed B, G, R, A, largest first.
     TextureId CreateTexture(std::uint32_t width, std::uint32_t height, std::uint32_t levels,
                             std::span<const std::uint8_t> pixels);
-    // SPIR-V. Blends by source alpha.
+    // A texture that draws can go to. It starts transparent black.
+    TextureId CreateTarget(Format format, std::uint32_t width, std::uint32_t height);
+    // The same, always as large as the output. Its contents last one frame.
+    TextureId CreateScreenTarget(Format format);
+    // SPIR-V, for targets of one format. The screen is Bgra8.
     PipelineId CreatePipeline(std::span<const std::uint32_t> vertex,
-                              std::span<const std::uint32_t> fragment);
+                              std::span<const std::uint32_t> fragment,
+                              Blend blend = Blend::Alpha, Format target = Format::Bgra8);
 
     // Draws the first texture in a rectangle: see paf::DrawSprite.
     PipelineId SpritePipeline() const;

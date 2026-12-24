@@ -1,6 +1,11 @@
 #include "vsh/startup.h"
 
+#include "basic_plugins/interface.h"
+#include "custom_render_plugin/interface.h"
 #include "paf/log.h"
+
+#include <functional>
+#include <utility>
 
 namespace vsh {
 
@@ -16,16 +21,29 @@ void Startup::Begin() {
 }
 
 void Startup::LoadBasePlugins() {
-    const auto load = [this](const char* name, const char* module, const char* resource) {
+    const auto load = [this](const char* name, const char* module, const char* resource,
+                             int callbacks = 1, std::function<void(paf::View&)> loaded = {}) {
         views_.Load({.name = name,
                      .module = std::string("/dev_flash/vsh/module/") + module,
-                     .resource = std::string("/dev_flash/vsh/resource/") + resource},
-                    [](paf::View& view) { paf::Log("view {} loaded", view.name()); });
+                     .resource = std::string("/dev_flash/vsh/resource/") + resource,
+                     .callbacks_interface = callbacks},
+                    [loaded = std::move(loaded)](paf::View& view) {
+                        paf::Log("view {} loaded", view.name());
+                        if (loaded) loaded(view);
+                    });
     };
-    load("system_plugin", "basic_plugins.sprx", "system_plugin.rco");
-    load("custom_render_plugin", "custom_render_plugin.sprx", "custom_render_plugin.rco");
-    load("msgdialog_plugin", "basic_plugins.sprx", "msgdialog_plugin.rco");
-    load("impose_plugin", "basic_plugins.sprx", "impose_plugin.rco");
+    load("system_plugin", "basic_plugins.sprx", "system_plugin.rco",
+         basic_plugins::kSystemCallbacks);
+    load("custom_render_plugin", "custom_render_plugin.sprx", "custom_render_plugin.rco", 1,
+         [this](paf::View& view) {
+             // 0xCD758. A console that has been set up starts booting at once, while
+             // the rest still loads.
+             if (!boot_sequence_done_) StartBootSequence(view);
+         });
+    load("msgdialog_plugin", "basic_plugins.sprx", "msgdialog_plugin.rco",
+         basic_plugins::kMsgDialogCallbacks);
+    load("impose_plugin", "basic_plugins.sprx", "impose_plugin.rco",
+         basic_plugins::kImposeCallbacks);
     load("soundvisualizer_plugin", "soundvisualizer_plugin.sprx", "soundvisualizer_plugin.rco");
     load("xmb_plugin", "xmb_plugin.sprx", "xmb_plugin_normal.rco");
 
@@ -36,16 +54,39 @@ void Startup::LoadBasePlugins() {
     });
 }
 
+void Startup::StartBootSequence(paf::View& render) {
+    const auto* const interface = static_cast<const custom_render::Interface*>(
+        render.GetInterface(custom_render::kInterface));
+    basic_plugins::ShowBackground(0.0f, true);
+    boot_sequence_running_ = true;
+    render.SetListener([this](int message) {
+        if (message == 0) OnBootSequenceDone();
+    });
+    if (!interface || !interface->start_cold_boot()) {
+        paf::Log("startup: the boot sequence cannot play");
+        OnBootSequenceDone();
+    }
+}
+
+void Startup::OnBootSequenceDone() {
+    boot_sequence_running_ = false;
+    boot_sequence_done_ = true;
+    TryGate();
+}
+
 void Startup::TryGate() {
-    if (startup_job_pending_ || base_plugins_pending_) return;
+    if (startup_job_pending_ || base_plugins_pending_ || boot_sequence_running_) return;
     HandOff();
 }
 
 void Startup::HandOff() {
-    // The firmware first checks for conditions that need their own screen, then
-    // runs the cold boot sequence in custom_render_plugin (0xCD628) and comes
-    // back here when it ends. Neither exists yet.
-    paf::Log("startup: first-time checks and the cold boot sequence are not implemented");
+    // The firmware first checks for conditions that need their own screen, such as
+    // first-time setup. None of those exist yet.
+    paf::View* const render = paf::View::Find("custom_render_plugin");
+    if (!boot_sequence_done_ && render) {
+        StartBootSequence(*render);
+        return;
+    }
     ShowXmb();
 }
 
@@ -60,6 +101,7 @@ void Startup::ShowXmb() {
         return;
     }
     xmb->show(0x10);
+    basic_plugins::ShowBackground(500.0f, true);
     phase_ = Phase::XmbShown;
 }
 

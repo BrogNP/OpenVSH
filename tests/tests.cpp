@@ -1,25 +1,40 @@
 #include "test_plugin.h"
 
+#include "category_setting_plugin/setting_list.h"
 #include "custom_render_plugin/icon_settings.h"
+#include "custom_render_plugin/mnu.h"
+#include "custom_render_plugin/particles.h"
+#include "custom_render_plugin/scene.h"
+#include "custom_render_plugin/scene_tables.h"
+#include "custom_render_plugin/wave.h"
 #include "cxml/qrc.h"
+#include "explore_plugin/category.h"
 #include "paf/font.h"
 #include "paf/gim.h"
 #include "paf/job.h"
 #include "paf/key_repeat.h"
 #include "paf/layout_table.h"
 #include "paf/module.h"
+#include "paf/png.h"
 #include "paf/rco.h"
 #include "paf/timer.h"
 #include "paf/view.h"
 #include "paf/xm_bar.h"
+#include "paf/xm_list.h"
 #include "platform/path_resolver.h"
+#include "raf/player.h"
+#include "xmbml/xmbml.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iterator>
+#include <map>
+#include <string_view>
 #include <thread>
 
 namespace {
@@ -162,6 +177,43 @@ void TestIconSettings() {
     EXPECT(!apply(a, "#MNU_1.0\nUNKNOWN:float:1"));
 }
 
+std::vector<std::uint8_t> Text(std::string_view text) { return {text.begin(), text.end()}; }
+
+void TestMnu() {
+    const auto file = Text("#MNU_1.0\r\nREFR BLUR:float:0.12\r\nCOLOUR SHADER:enum:1\n");
+    const auto values = custom_render::ParseMnu(file);
+    EXPECT(values && values->size() == 2);
+    if (values && values->size() == 2) {
+        EXPECT((*values)[0].name == "REFR BLUR" && Near((*values)[0].value, 0.12f));
+        EXPECT((*values)[1].name == "COLOUR SHADER" && (*values)[1].value == 1.0f);
+    }
+    EXPECT(!custom_render::ParseMnu(Text("REFR BLUR:float:0.12")));
+}
+
+void TestSceneTables() {
+    using namespace custom_render;
+    // Worked out by hand from the formulas in 0x4BAD0 and 0x4B928.
+    const gfx::Image stripes = StripesTexture();
+    EXPECT(stripes.pixels.size() == 16 * 4 * 4);
+    EXPECT(stripes.pixels[0] == 127);           // no power yet, half as bright
+    EXPECT(stripes.pixels[3 * 16 * 4] == 0);    // the sharpest row is dark at the edge
+    EXPECT(stripes.pixels[(3 * 16 + 7) * 4] > 250);
+    const gfx::Image encode = EncodeTexture();
+    // The two parts add up to the light, which saturates at a half.
+    for (const int n : {0, 100, 777, 2047}) {
+        const float fine = encode.pixels[n * 4 + 2] / 255.0f;
+        const float coarse = encode.pixels[n * 4 + 1] / 255.0f;
+        EXPECT(Near(fine * 0.03125f + coarse * 0.5f, static_cast<float>(n) / 4095.0f, 0.003f));
+    }
+    EXPECT(encode.pixels[4095 * 4 + 1] == 255);
+
+    Noise noise{};
+    std::uint32_t counter = 0;
+    FillNoise(noise, counter, 1.0f / 255.0f);
+    EXPECT(counter == noise.size());
+    EXPECT(std::ranges::max(noise) == 7 && std::ranges::min(noise) == 0);
+}
+
 void TestPlugin(const std::filesystem::path& program_folder) {
     const platform::PathResolver paths("no-firmware", program_folder);
     int stop_calls = 0;
@@ -246,6 +298,15 @@ void TestBar(const paf::Rco& rco, const paf::Rco::Node& node, const paf::LayoutT
     EXPECT(at(0, -395.0f) && at(1, -185.0f) && at(2, 15.0f));
 
     paf::FrameClock clock;
+    bar.HideFade(0.0f, clock);
+    EXPECT(bar.IconAlpha(0) == 0.0f && bar.LabelAlpha(0) == 0.0f && bar.items(0).alpha() == 0.0f);
+    bar.ShowFade(240.0f, clock);
+    bar.Update(clock);
+    bar.Update(clock);
+    EXPECT(bar.IconAlpha(0) > 0.0f && bar.IconAlpha(0) < 1.0f);
+    for (int i = 0; i < 60; ++i) bar.Update(clock);
+    EXPECT(at(0, -395.0f) && at(1, -185.0f) && bar.items(0).alpha() == 1.0f);
+
     EXPECT(!bar.ScrollLeft(200.0f, clock));
     int moves = 0;
     bar.on_cursor_move = [&](int now, int before) { moves += now == 1 && before == 0; };
@@ -286,7 +347,217 @@ void TestBar(const paf::Rco& rco, const paf::Rco::Node& node, const paf::LayoutT
     EXPECT(bar.count() == 1 && at(0, -395.0f));
 }
 
+// The rows of a category, with the 1080-line spacing: 80 apart, 305 further up
+// before the focused row and 95 further down after it.
+void TestList(const paf::LayoutTable& table) {
+    const paf::FrameClock clock;
+    paf::KeyRepeat keys;
+    paf::KeyRepeat::SetCurrent(&keys);
+    paf::PhXmList list(table);
+    list.SetItemType(1);
+    int created = 0;
+    list.on_create_item = [&](paf::PhXmItem& item, int) {
+        ++created;
+        item.SetIconSize({100.0f, 100.0f, 0.0f});
+        item.SetUnfocusedAlpha(paf::PhXmItem::Text::Description, 0.0f);
+    };
+    const auto settle = [&] {
+        for (int i = 0; i < 60; ++i) list.Update(clock);
+    };
+    const auto resting = [&](int i) {
+        const int rows = i - list.current();
+        const float y = -80.0f * static_cast<float>(rows) + (rows < 0 ? 305.0f : 0.0f) -
+                        (rows > 0 ? 95.0f : 0.0f);
+        const bool focused = rows == 0;
+        const paf::PhXmItem* const item = list.item(i);
+        return item && Near(list.ItemPosition(i).y, y, 0.01f) &&
+               Near(item->scale(), focused ? 1.0f : 0.42f) &&
+               Near(item->IconSize().x, focused ? 100.0f : 42.0f, 0.01f) &&
+               Near(item->TextAlpha(paf::PhXmItem::Text::Title), focused ? 1.0f : 0.45f) &&
+               item->TextAlpha(paf::PhXmItem::Text::Description) == (focused ? 1.0f : 0.0f);
+    };
+
+    list.SetItemNum(16, 0, clock);
+    EXPECT(created == 7 && list.current() == 0);  // the focused row and six below
+    EXPECT(resting(0) && resting(1) && resting(6) && !list.item(7));
+    EXPECT(!list.ScrollPrevious(200.0f, clock));
+
+    // A press takes 200 ms, and only the two rows involved leave their places.
+    int sounds = 0;
+    list.on_scroll = [&] { ++sounds; };
+    list.OnKeycode({paf::Keycode::Down, true, false}, clock);
+    EXPECT(list.current() == 1 && sounds == 1);
+    list.Update(clock);
+    EXPECT(!resting(1) && Near(list.ItemPosition(2).y - list.ItemPosition(3).y, 80.0f, 0.01f));
+    settle();
+    EXPECT(resting(0) && resting(1) && resting(2) && resting(7) && created == 8);
+
+    // The focused title glows while the list has the focus: 0.30 to 0.68 and
+    // back, 600 ms each way.
+    const auto glow = [&](int i) { return list.item(i)->GlowStrength(); };
+    EXPECT(glow(1) == 0.0f);
+    list.FocusIn(clock);
+    for (int i = 0; i < 18; ++i) list.Update(clock);
+    EXPECT(Near(glow(1), 0.49f, 0.02f) && glow(0) == 0.0f && glow(2) == 0.0f);
+    for (int i = 0; i < 18; ++i) list.Update(clock);
+    EXPECT(Near(glow(1), 0.68f, 0.02f));
+    for (int i = 0; i < 36; ++i) list.Update(clock);
+    EXPECT(Near(glow(1), 0.30f, 0.02f));
+    for (int i = 0; i < 36; ++i) list.Update(clock);
+    EXPECT(Near(glow(1), 0.68f, 0.03f));
+    // Moving takes it away at once and starts it again on the new row.
+    list.ScrollNext(200.0f, clock);
+    list.Update(clock);
+    EXPECT(glow(1) == 0.0f && Near(glow(2), 0.31f, 0.02f));
+    list.ScrollPrevious(200.0f, clock);
+    list.FocusOut();
+    settle();
+    EXPECT(glow(1) == 0.0f && glow(2) == 0.0f);
+
+    // Holding the button walks to the end, and only nearby rows have widgets.
+    for (int i = 0; i < 30; ++i) {
+        list.OnKeycode({paf::Keycode::Down, true, true}, clock);
+        list.Update(clock);
+    }
+    list.OnKeycode({paf::Keycode::Down, false, false}, clock);
+    settle();
+    EXPECT(list.current() == 15 && sounds == 15);
+    EXPECT(resting(15) && resting(14) && resting(11) && !list.item(10));
+
+    // Rows that arrive one by one.
+    list.SetItemNum(0, 0, clock);
+    list.OnKeycode({paf::Keycode::Down, true, false}, clock);
+    EXPECT(list.count() == 0 && list.current() == 0 && !list.item(0));
+    list.InsertItem(0, 200.0f, clock);
+    list.InsertItem(1, 200.0f, clock);
+    EXPECT(list.current() == 0 && Near(list.item(0)->scale(), 0.42f));
+    settle();
+    EXPECT(resting(0) && resting(1));
+    // One above the focus pushes it down without changing what is focused.
+    list.InsertItem(0, 200.0f, clock);
+    EXPECT(list.count() == 3 && list.current() == 1);
+    settle();
+    EXPECT(resting(0) && resting(1) && resting(2));
+
+    list.SetShown(false, 200.0f, clock);
+    EXPECT(list.alpha() == 1.0f);
+    settle();
+    EXPECT(list.alpha() == 0.0f);
+    list.SetShown(true, 0.0f, clock);
+    EXPECT(list.alpha() == 1.0f);
+    paf::KeyRepeat::SetCurrent(nullptr);
+}
+
+std::expected<xmbml::Document, std::string> ParseXmbml(std::string_view text) {
+    return xmbml::Document::Parse({reinterpret_cast<const std::uint8_t*>(text.data()), text.size()});
+}
+
+// A 2 x 5 image whose rows use one filter each.
+void TestPng() {
+    std::vector<std::uint8_t> file = {
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x05,
+        0x08, 0x06, 0x00, 0x00, 0x00, 0x6F, 0xB3, 0x3D, 0x9C, 0x00, 0x00, 0x00,
+        0x30, 0x49, 0x44, 0x41, 0x54, 0x78, 0xDA, 0x63, 0x60, 0x10, 0x91, 0x3B,
+        0xC1, 0x28, 0xA2, 0x78, 0x92, 0x91, 0x4B, 0x54, 0xEE, 0x24, 0x23, 0x03,
+        0x33, 0x23, 0x13, 0x17, 0x23, 0x03, 0x23, 0x08, 0x33, 0x8B, 0xF0, 0xF0,
+        0xA7, 0xB1, 0x31, 0x32, 0x31, 0xB2, 0x80, 0x78, 0x8C, 0x0C, 0x0C, 0x8C,
+        0x00, 0x7B, 0xAC, 0x03, 0xD4, 0x84, 0xD7, 0xBD, 0xA8, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82};
+    const auto image = paf::ReadPng(file);
+    EXPECT(image && image->width == 2 && image->height == 5 && image->pixels.size() == 40);
+    for (int y = 0; image && y < 5; ++y) {
+        for (int x = 0; x < 2; ++x) {
+            const std::uint8_t* const p = &image->pixels[(y * 2 + x) * 4];
+            EXPECT(p[0] == 30 + 3 * x && p[1] == 20 + y && p[2] == 10 * y + x && p[3] == 200 + y + x);
+        }
+    }
+    for (std::size_t size = 0; size + 12 < file.size(); ++size) {
+        EXPECT(!paf::ReadPng(std::span(file).first(size)));
+    }
+    file[41 + 6] ^= 0xFF;  // inside the packed data
+    EXPECT(!paf::ReadPng(file));
+}
+
+void TestSelect() {
+    using explore::Select;
+    const explore::Console offline;
+    EXPECT(Select("sel://localhost/isdlna?a.xml#b", offline) == "a.xml#b");
+    EXPECT(Select("sel://localhost/welcome?type=psn", offline) == "category_psn.xml#seg_welcome");
+    EXPECT(!Select("sel://localhost/welcome?type=video", offline));
+    EXPECT(!Select("sel://localhost/ex?root.view_selected.photo", offline));
+    EXPECT(!Select("sel://localhost/npaccount?a.xml#b", offline));
+    EXPECT(!Select("sel://localhost/ps2emusave?a.xml#b", offline));
+    EXPECT(!Select("xcb://localhost/query?a", offline));
+    EXPECT(!Select("sel://localhost/", offline));
+    const explore::Console away{.signed_in = true, .has_plus = true, .remote_play = true};
+    EXPECT(!Select("sel://localhost/fnregist?", away));
+    EXPECT(!Select("sel://localhost/hakoniwa?a.xml#b", away));
+    EXPECT(!Select("sel://localhost/nogold?a.xml#b", away));
+    EXPECT(Select("sel://localhost/nplogin?a.xml#b", away) == "a.xml#b");
+
+    const std::vector<explore::Segment> segments = {
+        {"a", 4, {}}, {"b", 0, {}}, {"c", -50, {}}, {"d", 0, {}}};
+    EXPECT((explore::LoadOrder(segments) == std::vector<std::size_t>{2, 1, 3, 0}));
+}
+
+void TestXmbml() {
+    const auto document = ParseXmbml(R"(<?xml version="1.0"?>
+        <XMBML version="1.0"><!-- <View id="no"> -->
+        <View id="root"><Items><Query class="type:x-xmb/folder-pixmap" key="a" src="#b"/></Items></View>
+        <View id="b"><Attributes><Table key="t"><Pair key="k"><String>1 &amp; 2&3</String></Pair>
+        </Table></Attributes><Items><Item class='type:x' key="i" attr="t"/> w <Item class="y" key="j"/>
+        </Items></View></XMBML>)");
+    EXPECT(document.has_value());
+    if (!document) return;
+    EXPECT(document->views().size() == 2 && !document->Find("no"));
+    const xmbml::View* const root = document->Find("root");
+    const xmbml::View* const b = document->Find("b");
+    EXPECT(root && root->entries.size() == 1 && root->entries[0].src == "#b" &&
+           root->entries[0].kind == xmbml::Entry::Kind::Query &&
+           root->entries[0].type == "x-xmb/folder-pixmap");
+    EXPECT(b && b->entries.size() == 2 && b->entries[0].attr == "t" && b->entries[1].key == "j");
+    EXPECT(b && b->attributes.at("t").at("k") == "1 & 2&3");
+    for (const char* bad : {"<XMBML>", "<XMBML></View>", "<XMBML a></XMBML>", "<XMBML a=\"", "<", "<a b=c>"}) {
+        EXPECT(!ParseXmbml(bad));
+    }
+}
+
+void TestSettingList() {
+    using category_setting::RetailSettings;
+    const auto rows = RetailSettings(0x84, false);
+    EXPECT(rows.size() == 16);
+    EXPECT(rows.front()->id == 0 && rows.front()->icon == 9 && rows.back()->id == 0x0E);
+    EXPECT(RetailSettings(category_setting::kTargetJapan, false).size() == 17);
+    EXPECT(RetailSettings(0x84, true).size() == 9);
+}
+
 // Names come from explore_plugin's resource and are drawn with the system font.
+// One lit block: the glow is centred on it, symmetric, and fades to nothing.
+void TestTextGlow() {
+    gfx::Image line{20, 12, 1, std::vector<std::uint8_t>(20 * 12 * 4, 0)};
+    for (int y = 4; y < 8; ++y) {
+        for (int x = 8; x < 12; ++x) line.pixels[(y * 20 + x) * 4 + 3] = 255;
+    }
+    const gfx::Image glow = paf::MakeTextGlow(line);
+    EXPECT(glow.width == 34 && glow.height == 30 && glow.pixels.size() == 34 * 30 * 4);
+    const auto alpha = [&](int x, int y) { return int{glow.pixels[(y * 34 + x) * 4 + 3]}; };
+    EXPECT(alpha(16, 14) > 0 && alpha(16, 14) >= alpha(15, 14) && alpha(15, 14) > alpha(12, 14));
+    bool symmetric = true;
+    for (int y = 0; y < 30; ++y) {
+        for (int x = 0; x < 34; ++x) {
+            symmetric = symmetric && std::abs(alpha(x, y) - alpha(33 - x, y)) <= 1 &&
+                        std::abs(alpha(x, y) - alpha(x, 29 - y)) <= 1;
+        }
+    }
+    EXPECT(symmetric && alpha(0, 0) == 0 && alpha(33, 29) == 0);
+    // Solid coverage saturates: the blur keeps its level and the gain is 4.
+    gfx::Image solid{80, 80, 1, std::vector<std::uint8_t>(80 * 80 * 4, 100)};
+    EXPECT(paf::MakeTextGlow(solid).pixels[(32 * 64 + 32) * 4 + 3] == 255);
+    std::ranges::fill(solid.pixels, std::uint8_t{20});
+    EXPECT(std::abs(paf::MakeTextGlow(solid).pixels[(32 * 64 + 32) * 4 + 3] - 80) <= 1);
+}
+
 void TestText(const std::filesystem::path& firmware) {
     const auto rco = paf::Rco::Parse(ReadFile(firmware / "vsh/resource/explore_plugin_full.rco"));
     EXPECT(rco.has_value());
@@ -328,6 +599,120 @@ void TestText(const std::filesystem::path& firmware) {
     EXPECT((*font)->DrawLine(u"", 21.0f).has_value());
     EXPECT((*font)->DrawLine(u"\uFFFF\n\u3042", 21.0f).has_value());
     EXPECT(!(*font)->DrawLine(u"A", 0.0f));
+
+    using Lines = std::vector<std::u16string>;
+    const auto lines = [&](std::u16string_view text, float width) {
+        return (*font)->BreakLines(text, 18.0f, width).value_or(Lines{u"failed"});
+    };
+    EXPECT(lines(u"one two\nthree", 0.0f) == (Lines{u"one two", u"three"}));
+    EXPECT(lines(u"", 100.0f).empty());
+    EXPECT(lines(u"aaaaa bbbbb", 70.0f) == (Lines{u"aaaaa ", u"bbbbb"}));
+    EXPECT(lines(u"aaaaa    bbbbb", 70.0f).back() == u"bbbbb");  // no line starts with spaces
+    EXPECT(lines(u"\u3042\u3042\u3042\u3002", 55.0f) ==
+           (Lines{u"\u3042\u3042", u"\u3042\u3002"}));  // a full stop stays with its word
+    EXPECT(lines(u"WWWW", 1.0f).size() == 4);
+    std::u16string joined;
+    for (const auto& part : lines(u"The quick brown fox jumps over it.", 90.0f)) joined += part;
+    EXPECT(joined == u"The quick brown fox jumps over it.");
+
+    // A description: its top left corner is the position, and lines are 18 + 3
+    // apart. A title is centred on its position by its size, not its glyphs.
+    const auto block = (*font)->DrawLines(
+        u"a\nb", {.size = 18.0f, .anchor = paf::anchor::Left | paf::anchor::Top,
+                  .line_spacing = 3.0f});
+    EXPECT(block && block->size() == 2);
+    if (!block || block->size() != 2) return;
+    const auto top = [](const paf::TextImage& image) {
+        return image.centre.y + static_cast<float>(image.image.height) / 2;
+    };
+    EXPECT(top((*block)[0]) == 0.0f && top((*block)[1]) == -21.0f);
+    EXPECT((*block)[0].centre.x == static_cast<float>((*block)[0].image.width) / 2 - 1.0f);
+    const auto title = (*font)->DrawLines(u"Title", {.size = 32.0f, .anchor = paf::anchor::Left});
+    EXPECT(title && title->size() == 1 && top((*title)[0]) == 16.0f);
+}
+
+// Every string and texture the Settings rows use exists, and every category file parses.
+// The rows of a console with nothing on it, and which one loads first.
+void TestCategoryRows(const std::filesystem::path& firmware) {
+    std::map<std::string, xmbml::Document, std::less<>> files;
+    const auto load = [&](std::string_view name) -> const xmbml::Document* {
+        if (const auto found = files.find(name); found != files.end()) return &found->second;
+        auto document = xmbml::Document::Parse(
+            ReadFile(firmware / "vsh/resource/explore/xmb" / std::string(name)));
+        EXPECT(document.has_value());
+        return document ? &files.emplace(std::string(name), std::move(*document)).first->second
+                        : nullptr;
+    };
+    const struct {
+        const char* name;
+        std::vector<std::string> types;
+        std::string first;
+    } expected[] = {
+        {"user", {"xmlpoweroff", "user"}, "xmlpoweroff"},
+        {"photo", {"module-action", "xmlhakoniwa", "xmlplaylist"}, "xmlhakoniwa"},
+        {"music", {"module-action", "xmlplaylist"}, "module-action"},
+        {"video", {"xmlbddatamgmt", "module-action", "xmleditingvideo"}, "xmleditingvideo"},
+        {"tv", {}, ""},
+        {"game",
+         {"xmlpsp2appdata", "folder-pixmap", "xmlmcutility", "xmlsavedata-psp", "xmlsavedata-ps3",
+          "xmlwelcome"},
+         "xmlwelcome"},
+        {"network", {"xmlwebbrowser", "xmlpremo", "xmlwebbrowser", "module-action"},
+         "xmlwebbrowser"},
+        {"psn", {"xmlnpsignup", "xmlwelcome", "xmltrophy", "xmlplus", "xmlnpsignup"},
+         "xmlwelcome"},
+        {"friend", {}, ""},
+    };
+    const auto rco = paf::Rco::Parse(ReadFile(firmware / "vsh/resource/explore_plugin_full.rco"));
+    EXPECT(rco.has_value());
+    const auto short_type = [](const explore::Row& row) {
+        return row.type.substr(row.type.find('/') + 1);
+    };
+    for (const auto& category : expected) {
+        const auto segments = explore::ReadCategory(
+            std::format("category_{}.xml#root", category.name), load, explore::Console{});
+        std::vector<std::string> types;
+        for (const auto& segment : segments) {
+            for (const auto& row : segment.rows) {
+                types.push_back(short_type(row));
+                const auto title = row.attribute("title_rsc");
+                EXPECT(title.empty() || (rco && rco->Text(1, title)));
+            }
+        }
+        EXPECT(types == category.types);
+        std::string first;
+        for (const std::size_t i : explore::LoadOrder(segments)) {
+            if (first.empty() && !segments[i].rows.empty()) first = short_type(segments[i].rows[0]);
+        }
+        EXPECT(first == category.first);
+    }
+    for (const char* name : {"hakoniwa.png", "yourchannels.png"}) {
+        EXPECT(paf::ReadPng(ReadFile(firmware / "vsh/resource/explore/icon" / name)).has_value());
+    }
+    for (const char* name : {"item_tex_ps_store", "tex_ps_plus_invitation", "tex_Sign_Up"}) {
+        EXPECT(rco && rco->Find(paf::Rco::Texture, name));
+    }
+}
+
+void TestCategories(const std::filesystem::path& firmware) {
+    const auto rco =
+        paf::Rco::Parse(ReadFile(firmware / "vsh/resource/category_setting_plugin.rco"));
+    EXPECT(rco.has_value());
+    if (rco) {
+        for (const auto* row : category_setting::RetailSettings(category_setting::kTargetJapan, false)) {
+            EXPECT(rco->Text(1, row->title) && rco->Text(1, row->description));
+            EXPECT(row->icon || rco->Find(paf::Rco::Texture, "tex_edy"));
+        }
+    }
+    int files = 0;
+    for (const auto& entry :
+         std::filesystem::directory_iterator(firmware / "vsh/resource/explore/xmb")) {
+        const auto document = xmbml::Document::Parse(ReadFile(entry.path()));
+        if (!document) std::printf("%s: %s\n", entry.path().string().c_str(), document.error().c_str());
+        EXPECT(document && !document->views().empty());
+        ++files;
+    }
+    EXPECT(files > 20);
 }
 
 void TestGim(const paf::Rco& rco) {
@@ -383,6 +768,147 @@ void TestQrc(const std::filesystem::path& firmware) {
         EXPECT(menu && settings.Apply(*menu));
         EXPECT(Near(settings[custom_render::Setting::Expose], 1.1574f));
     }
+}
+
+std::tm Date(int month, int day, int hour) {
+    std::tm date{};
+    date.tm_year = 126;
+    date.tm_mon = month - 1;
+    date.tm_mday = day;
+    date.tm_hour = hour;
+    return date;
+}
+
+void TestScene(const std::filesystem::path& firmware) {
+    using namespace custom_render;
+    const auto lines = cxml::Qrc::Parse(ReadFile(firmware / "vsh/resource/qgl/lines.qrc"));
+    EXPECT(lines.has_value());
+    if (!lines) return;
+    const auto sets = SceneSettings::LoadSets(*lines);
+    EXPECT(sets.has_value());
+    if (!sets) return;
+    constexpr float kFrame = 1.0f / 60.0f;
+
+    // Black at first, then the settings of the hour ease in over five seconds.
+    const std::tm noon = Date(8, 15, 12);
+    Scene scene(*sets, noon);
+    EXPECT(scene.fade() == 0.0f);
+    EXPECT(scene.moment().serial == 1 && scene.moment().month == 8);
+    EXPECT(Near(scene.moment().day_fraction, 0.5f));
+    scene.Fade(1.0f, 1.0f);
+    for (int i = 0; i < 6 * 60; ++i) scene.Advance(kFrame, noon);
+    EXPECT(Near(scene.fade(), 1.0f));
+    const SceneSettings& day = sets->find("override/day")->second;
+    EXPECT(Near(scene.settings()[Param::Exposure], day[Param::Exposure], 1e-3f));
+    EXPECT(scene.moment().serial > 1);  // the clock ticks from here
+
+    const BackdropClocks clocks = ClocksAt(day, scene.moment());
+    EXPECT(Near(clocks.day_time, 1200.0f, 0.1f) && Near(clocks.night_time, 0.0f, 0.1f));
+    EXPECT(clocks.this_month == 7 && clocks.next_month == 8);
+
+    const GlareWeights glare = GlareAt(day);
+    float levels = 0.0f;
+    for (const float level : glare.levels) levels += level;
+    EXPECT(Near(levels, day[Param::GlareLevel] * day[Param::GlareLevel]));
+    for (int channel = 0; channel < 3; ++channel) {
+        float sum = glare.blur[0][channel];
+        for (int tap = 1; tap < GlareWeights::kTaps; ++tap) sum += 2.0f * glare.blur[tap][channel];
+        EXPECT(Near(sum, 1.0f));
+    }
+
+    // A flat sheet in place of the firmware's own start, which is not in dev_flash.
+    Wave::Start start{};
+    for (int i = 0; i < Wave::kPoints; ++i) {
+        start.positions[i] = {static_cast<float>(i % Wave::kLines) / 9.0f - 1.0f, 0.0f,
+                              static_cast<float>(i / Wave::kLines) / 9.0f - 1.0f};
+    }
+    Wave wave(start);
+    Particles particles;
+    constexpr double kAspect = 16.0 / 9.0;
+    for (int i = 0; i < 10 * 60; ++i) {
+        wave.Advance(day, kFrame, kAspect);
+        particles.Advance(day, wave, kFrame, kAspect, 1080);
+    }
+    // Every vertex went through the scene's projection, near 0.1 and far 1000.
+    bool projected = true;
+    for (const Wave::Vertex& v : wave.mesh()) {
+        projected &= Near(v.position[2], 1.0002f * v.position[3] - 0.20002f, 2e-3f);
+    }
+    EXPECT(projected);
+    EXPECT(!particles.records().empty() && particles.records().size() < Particles::kPool);
+    bool finite = true;
+    for (const Particles::Record& record : particles.records()) {
+        for (const float value : record.position) finite &= std::isfinite(value);
+        for (const float value : record.rotation) finite &= std::isfinite(value);
+    }
+    EXPECT(finite);
+
+    // The same start gives the same wave.
+    Wave again(start);
+    for (int i = 0; i < 10 * 60; ++i) again.Advance(day, kFrame, kAspect);
+    EXPECT(std::ranges::equal(wave.points(), again.points()));
+    EXPECT(!Wave::ReadStart(std::vector<std::uint8_t>(100)));
+}
+
+void TestBezier() {
+    // Three captures of the console: the footer's linear progress and the glow's
+    // alpha, which runs the other way along the curve.
+    constexpr raf::Vec4 kGlow{0.1f, 0.0f, 0.1f, 1.0f};
+    for (const auto& [footer, glow] :
+         {std::pair{0.3333f, 0.6914f}, {0.5903f, 0.4179f}, {0.9452f, 0.0550f}}) {
+        EXPECT(Near(1.0f - raf::Bezier(footer, kGlow), glow, 2e-4f));
+    }
+    constexpr raf::Vec4 kFade{0.8f, 0.0f, 0.8f, 1.0f};
+    EXPECT(Near(raf::Bezier(0.0f, kFade), 0.0f, 1e-6f));
+    EXPECT(Near(raf::Bezier(1.0f, kFade), 1.0f, 1e-5f));
+}
+
+// The expected values were captured from a console.
+void TestBootLogo(const std::filesystem::path& firmware) {
+    raf::Player player(raf::Scene::Read(ReadFile(firmware / "vsh/resource/coldboot.raf")),
+                       {1920.0f, 1080.0f});
+    EXPECT(player.scene().actors.size() == 6);
+
+    // 0.235118 of the way through the light's sweep.
+    raf::Frame frame = player.FrameAt(1.5 + 0.235118 * 1.3, 1920, 1080);
+    EXPECT(Near(frame.color[0], 0.235118f, 2e-4f));
+    EXPECT(Near(frame.light[0], -0.444646f, 2e-4f) && Near(frame.light[1], 0.5f, 2e-4f) &&
+           Near(frame.light[2], 0.0f, 2e-4f));
+    EXPECT(Near(frame.attenuation[0], 0.023512f, 2e-4f) &&
+           Near(frame.attenuation[1], 0.788394f, 2e-4f) &&
+           Near(frame.attenuation[2], 3.08304f, 2e-4f));
+
+    // The footer a third in, while the glow goes out.
+    frame = player.FrameAt(3.3 + 0.3333 * 0.5, 1920, 1080);
+    EXPECT(frame.planes.size() == 3);  // the HD versions only
+    for (const raf::Plane& plane : frame.planes) {
+        const std::string& id = player.scene().actors[plane.actor].id;
+        const float alpha = id.starts_with("footer") ? 0.3333f : id.starts_with("blur") ? 0.6914f
+                                                                                        : 1.0f;
+        EXPECT(Near(plane.alpha, alpha, 2e-4f));
+        EXPECT(plane.level == 0);
+    }
+    // Both fade together until the script ends, shortly after ShowGUI.
+    EXPECT(player.FrameAt(5.0, 1920, 1080).planes.size() == 2 && player.Playing(5.0));
+    EXPECT(player.FrameAt(5.6, 1920, 1080).planes.empty() && !player.Playing(5.6));
+}
+
+void TestColdBootAnimation(const std::filesystem::path& firmware) {
+    const auto rco = paf::Rco::Parse(ReadFile(firmware / "vsh/resource/custom_render_plugin.rco"));
+    EXPECT(rco.has_value());
+    if (!rco) return;
+    const auto* const animation = rco->Find(paf::Rco::Animation, "anim_coldboot2");
+    EXPECT(animation != nullptr);
+    if (!animation) return;
+    std::vector<std::string> events;
+    for (const std::uint32_t child : animation->children) {
+        const auto& step = rco->node(child);
+        if (step.type == paf::Rco::AnimationEvent) events.push_back(rco->EventName(step));
+    }
+    EXPECT((events == std::vector<std::string>{"native:/anim_coldboot_BootBG2",
+                                               "native:/anim_coldboot_NormalBG2",
+                                               "native:/anim_coldboot_ShowGUI",
+                                               "native:/anim_coldboot_Finished"}));
 }
 
 void TestFirmware(const std::filesystem::path& firmware) {
@@ -448,6 +974,9 @@ void TestFirmware(const std::filesystem::path& firmware) {
     EXPECT(files == 122);
     EXPECT(textures == 3174);
     TestQrc(firmware);
+    TestScene(firmware);
+    TestBootLogo(firmware);
+    TestColdBootAnimation(firmware);
 
     const auto xmb = paf::Rco::Parse(ReadFile(firmware / "vsh/resource/xmb_plugin_normal.rco"));
     EXPECT(xmb.has_value());
@@ -465,9 +994,14 @@ void TestFirmware(const std::filesystem::path& firmware) {
     const auto table = paf::LayoutTable::Load(etc / "layout_grid_table_1080.txt",
                                               etc / "layout_factor_table_1080.txt");
     EXPECT(table.has_value());
-    if (table) TestBar(*xmb, *menu, *table);
+    if (table) {
+        TestBar(*xmb, *menu, *table);
+        TestList(*table);
+    }
     TestGim(*xmb);
     TestText(firmware);
+    TestCategories(firmware);
+    TestCategoryRows(firmware);
 }
 
 }  // namespace
@@ -482,10 +1016,17 @@ int main(int argc, char** argv) {
         TestNavigationCurve();
         TestTimedCurves();
         TestKeyRepeat();
+        TestXmbml();
+        TestPng();
+        TestSelect();
+        TestSettingList();
         TestPaths();
         TestDamagedRco();
         TestDayPhases();
         TestIconSettings();
+        TestMnu();
+        TestSceneTables();
+        TestBezier();
         TestPlugin(std::filesystem::absolute(argv[0]).parent_path());
     }
     if (g_failures) {

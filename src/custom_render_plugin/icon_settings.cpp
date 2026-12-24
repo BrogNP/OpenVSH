@@ -1,7 +1,8 @@
 #include "custom_render_plugin/icon_settings.h"
 
+#include "custom_render_plugin/mnu.h"
+
 #include <algorithm>
-#include <charconv>
 #include <format>
 
 namespace custom_render {
@@ -33,26 +34,14 @@ constexpr Key kDay[] = {
 }  // namespace
 
 std::expected<void, std::string> IconSettings::Apply(std::span<const std::uint8_t> file) {
-    std::string_view text(reinterpret_cast<const char*>(file.data()), file.size());
-    if (!text.starts_with("#MNU_1.0")) return std::unexpected("not a settings file");
-    while (!text.empty()) {
-        const std::size_t end = std::min(text.find('\n'), text.size());
-        std::string_view line = text.substr(0, end);
-        text.remove_prefix(std::min(end + 1, text.size()));
-        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.remove_suffix(1);
-        if (line.empty() || line.front() == '#') continue;
-        // NAME:type:value
-        const std::size_t type = line.find(':');
-        const std::size_t value = type == line.npos ? line.npos : line.find(':', type + 1);
-        if (value == line.npos) return std::unexpected(std::format("bad line \"{}\"", line));
-        const auto name = std::ranges::find(kNames, line.substr(0, type));
-        float number = 0.0f;
-        const char* const last = line.data() + line.size();
-        const auto [stop, error] = std::from_chars(line.data() + value + 1, last, number);
-        if (name == kNames.end() || error != std::errc{} || stop != last) {
-            return std::unexpected(std::format("bad line \"{}\"", line));
+    const auto values = ParseMnu(file);
+    if (!values) return std::unexpected(values.error());
+    for (const MnuValue& value : *values) {
+        const auto name = std::ranges::find(kNames, value.name);
+        if (name == kNames.end()) {
+            return std::unexpected(std::format("unknown name \"{}\"", value.name));
         }
-        values_[static_cast<std::size_t>(name - kNames.begin())] = number;
+        values_[static_cast<std::size_t>(name - kNames.begin())] = value.value;
     }
     return {};
 }
@@ -77,16 +66,19 @@ DayPhase PhaseAt(float day_fraction) {
     return {kDay[0].set, kDay[0].set, 0.0f};
 }
 
-// 0x10900 and 0x449B4.
-TimeColour TimeColourAt(float day_fraction, int month, int day) {
+// 0x10900.
+MonthPosition MonthAt(int month, int day) {
     constexpr int kDays[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-    float months = static_cast<float>(month - 1);
-    if (month >= 1 && month <= 12) {
-        // 29 February counts as the 28th.
-        const int days = kDays[month - 1];
-        months += static_cast<float>(std::min(day, days) - 1) / static_cast<float>(days);
-    }
-    return {day_fraction, months / 12.0f + 1.0f / 24.0f};
+    const int index = std::clamp(month, 1, 12) - 1;
+    // 29 February counts as the 28th.
+    const int days = kDays[index];
+    return {index, static_cast<float>(std::min(day, days) - 1) / static_cast<float>(days)};
+}
+
+// 0x449B4.
+TimeColour TimeColourAt(float day_fraction, int month, int day) {
+    const MonthPosition at = MonthAt(month, day);
+    return {day_fraction, (static_cast<float>(at.month) + at.fraction) / 12.0f + 1.0f / 24.0f};
 }
 
 }  // namespace custom_render

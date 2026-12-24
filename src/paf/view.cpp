@@ -7,6 +7,7 @@
 #include "platform/path_resolver.h"
 
 #include <algorithm>
+#include <bit>
 #include <stdexcept>
 
 namespace paf {
@@ -65,6 +66,54 @@ std::expected<gfx::Image, std::string> View::GetTexture(std::string_view name) c
     const auto file = resource_->TextureData(*node);
     if (!file) return std::unexpected(file.error());
     return ReadGim(*file);
+}
+
+void View::PageClose(std::string_view name) {
+    std::erase_if(pages_, [&](const OpenPage& page) { return page.name == name; });
+}
+
+bool View::PlayAnimation(std::string_view name) {
+    const Rco::Node* const node = resource_ ? resource_->Find(Rco::Animation, name) : nullptr;
+    if (!node) {
+        Log("view {}: no animation {}", name_, name);
+        return false;
+    }
+    playing_.push_back({node, 0, 0.0f});
+    return true;
+}
+
+void View::Notify(int message) {
+    if (const auto listener = listener_) listener(message);
+}
+
+void View::Advance(float ms) {
+    // An event may start another animation, which then waits for the next frame.
+    const std::size_t count = playing_.size();
+    for (std::size_t i = 0; i < count; ++i) {
+        playing_[i].wait_ms -= ms;
+        while (playing_[i].wait_ms <= 0.0f &&
+               playing_[i].step < playing_[i].animation->children.size()) {
+            const Rco::Node& step =
+                resource_->node(playing_[i].animation->children[playing_[i].step++]);
+            if (step.type == Rco::AnimationDelay && step.data.size() >= 4) {
+                playing_[i].wait_ms += std::bit_cast<float>(step.U32(0));
+            } else if (step.type == Rco::AnimationEvent) {
+                constexpr std::string_view kNative = "native:/";
+                const std::string name = resource_->EventName(step);
+                const auto found = std::ranges::find_if(events_, [&](const ViewEvent& event) {
+                    return name.starts_with(kNative) && name.substr(kNative.size()) == event.name;
+                });
+                if (found != events_.end()) {
+                    found->call(this);
+                } else {
+                    Log("view {}: nothing handles event {}", name_, name);
+                }
+            }
+        }
+    }
+    std::erase_if(playing_, [](const Playing& playing) {
+        return playing.wait_ms <= 0.0f && playing.step >= playing.animation->children.size();
+    });
 }
 
 // vsh.elf: 0x35EAC0.
@@ -154,6 +203,7 @@ void ViewTable::Load(ViewParam param, std::function<void(View&)> loaded) {
 
 void ViewTable::Update(const FrameClock& clock) {
     for (const auto& view : views_) {
+        view->Advance(clock.GetFrameTime() * 1000.0f);
         for (const auto& page : view->pages_) {
             for (const auto& widget : page.widgets) widget->Update(clock);
         }

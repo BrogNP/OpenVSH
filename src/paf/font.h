@@ -9,6 +9,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace platform {
 class PathResolver;
@@ -19,9 +20,26 @@ namespace paf {
 // One line of text: white, with the glyph coverage as alpha.
 struct TextImage {
     gfx::Image image;
-    // Centre of the image relative to the text's position, y up. The position is
-    // on the baseline, half way along the text.
-    Vec3 centre;
+    Vec3 centre;  // of the image, relative to the text's position, y up
+};
+
+// The glow behind a line of text: a blurred copy at half the resolution, with
+// room around it. vsh.elf: 0x408544.
+PAF_API gfx::Image MakeTextGlow(const gfx::Image& line);
+
+// Where the text sits relative to its position (style 0x12): one value from each
+// group. vsh.elf: 0x38DAD0.
+namespace anchor {
+inline constexpr std::uint16_t Centre = 0x00, Left = 0x01;
+inline constexpr std::uint16_t Middle = 0x00, Top = 0x10, Baseline = 0x30;
+}  // namespace anchor
+
+struct TextStyle {
+    float size;  // in pixels
+    std::uint16_t anchor = anchor::Centre | anchor::Baseline;
+    // Starts new lines so that text fits this width, if not 0. Left only.
+    float wrap_width = 0.0f;
+    float line_spacing = 0.0f;  // added to the text size
 };
 
 // The system font: several TrueType files, searched in order for each
@@ -44,13 +62,22 @@ public:
     float ascent() const { return ascent_; }
     float line_height() const { return line_height_; }
 
-    // Draws one line, centred on its position (styles 0x12 and 0x13 = 0x30).
-    // `size` is in pixels.
+    // Draws one line, centred on its position.
     std::expected<TextImage, std::string> DrawLine(std::u16string_view text, float size);
+    // Draws text as separate lines, top first. Empty text has none.
+    std::expected<std::vector<TextImage>, std::string> DrawLines(std::u16string_view text,
+                                                                 const TextStyle& style);
+    // The text of each line when wrapped to `width` pixels.
+    std::expected<std::vector<std::u16string>, std::string> BreakLines(std::u16string_view text,
+                                                                       float size, float width);
 
 private:
     struct Impl;
     explicit PhFont(std::unique_ptr<Impl> impl);
+
+    void SetSize(float size);  // throws
+    TextImage DrawAt(std::u16string_view line, float size, std::uint16_t alignment, float top);
+    float BaselineTop(float size) const;
 
     std::unique_ptr<Impl> impl_;
     float ascent_ = 0.0f;

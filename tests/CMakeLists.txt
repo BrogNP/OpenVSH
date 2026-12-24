@@ -1,6 +1,19 @@
 # The tests are an exporting executable, like vsh, so they load a real plugin.
-add_executable(vsh_tests tests.cpp ../src/custom_render_plugin/icon_settings.cpp)
+add_executable(vsh_tests tests.cpp
+    ../src/category_setting_plugin/setting_list.cpp
+    ../src/custom_render_plugin/icon_settings.cpp
+    ../src/custom_render_plugin/mnu.cpp
+    ../src/custom_render_plugin/particles.cpp
+    ../src/custom_render_plugin/scene.cpp
+    ../src/custom_render_plugin/scene_settings.cpp
+    ../src/custom_render_plugin/scene_tables.cpp
+    ../src/custom_render_plugin/wave.cpp
+    ../src/explore_plugin/category.cpp
+    ../src/raf/player.cpp
+    ../src/raf/scene.cpp
+    ../src/xmbml/xmbml.cpp)
 target_link_libraries(vsh_tests PRIVATE vsh_core)
+target_include_directories(vsh_tests PRIVATE ${zlib_SOURCE_DIR} ${zlib_BINARY_DIR})
 set_target_properties(vsh_tests PROPERTIES ENABLE_EXPORTS ON)
 openvsh_warnings(vsh_tests)
 

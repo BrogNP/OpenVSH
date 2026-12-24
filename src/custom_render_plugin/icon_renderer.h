@@ -47,7 +47,11 @@ private:
     std::array<bool, IconAssets::kIconCount + 1> has_icon_{};
     gfx::TextureId diffuse_{};
     gfx::TextureId environment_{};
-    gfx::TextureId background_{};
+    // What is behind the icon being drawn: 128 pixels square, or as many times that
+    // as the output is larger than the console's largest.
+    static constexpr int kMaxCapture = 4;
+    gfx::PipelineId capture_pipeline_;
+    std::array<gfx::TextureId, kMaxCapture> captures_{};
     Image time_colours_;
     std::map<std::string, IconSettings, std::less<>> settings_;
 

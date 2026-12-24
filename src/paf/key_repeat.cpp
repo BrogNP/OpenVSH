@@ -20,7 +20,12 @@ constexpr std::array<Mapping, 16> kMappings{{
     {Keycode::L3, pad::L3},           {Keycode::R3, pad::R3},
 }};
 
+KeyRepeat* g_current = nullptr;
+
 }  // namespace
+
+KeyRepeat* KeyRepeat::Current() { return g_current; }
+void KeyRepeat::SetCurrent(KeyRepeat* keys) { g_current = keys; }
 
 std::vector<KeyEvent> KeyRepeat::Update(std::uint32_t buttons, float frame_ms) {
     if (const std::uint32_t released = held_ & ~buttons) {

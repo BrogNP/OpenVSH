@@ -10,6 +10,8 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -27,6 +29,12 @@ struct ViewCallbacks {
     // nothing calls this yet.
     void (*unknown2)(View*);
     void (*stop)(View*);   // before the view is destroyed
+};
+
+// Connects the name of an event in the resource to code.
+struct ViewEvent {
+    std::string_view name;  // without the leading native:/
+    void (*call)(View*);
 };
 
 struct ViewParam {
@@ -64,8 +72,19 @@ public:
     // Builds a page's widgets from the resource. False, with the reason logged,
     // if it has no such page. Opening an open page does nothing. Main thread.
     bool PageOpen(std::string_view name);
+    void PageClose(std::string_view name);
     // A widget on any open page, or null.
     PhWidget* FindWidget(std::string_view name) const;
+
+    // The table must outlive the view.
+    void SetEvents(std::span<const ViewEvent> events) { events_ = events; }
+    // Starts an animation from the resource. Only its delays and events do
+    // anything: no widget that the others move exists yet. Main thread.
+    bool PlayAnimation(std::string_view name);
+
+    // How a plugin reports to whoever loaded it. vsh.elf: paf_0x728BFDFC.
+    void SetListener(std::function<void(int)> listener) { listener_ = std::move(listener); }
+    void Notify(int message);
 
 private:
     friend class ViewTable;
@@ -81,6 +100,15 @@ private:
         std::vector<std::unique_ptr<PhWidget>> widgets;
     };
     std::vector<OpenPage> pages_;
+    struct Playing {
+        const Rco::Node* animation;
+        std::size_t step;
+        float wait_ms;
+    };
+    void Advance(float ms);
+    std::vector<Playing> playing_;
+    std::span<const ViewEvent> events_;
+    std::function<void(int)> listener_;
     ViewCallbacks callbacks_{};
     bool initialised_ = false;
 };

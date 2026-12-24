@@ -96,11 +96,11 @@ It then queues a job whose completion callback, `0x000D0230`, clears `0x0070F183
 When it passes, `0x000CF368` runs. In mode 0 it:
 
 1. Checks for conditions that need a screen first, such as a disk problem, a pending software update or first-time setup **[I]**. Most of these return early, and their callbacks call `0x000CF368` again.
-2. If `0x0070F181` is 0, calls `0x000CD628`, which starts a sequence in `custom_render_plugin` and sets `0x0070F185`. **[I]** This is the cold boot animation. `0x000CD758` can also start it as soon as the plugin loads.
+2. If `0x0070F181` is 0, calls `0x000CD628`, which starts the cold boot sequence (section 8) and sets `0x0070F185`. `0x000CD758`, the loaded callback of `custom_render_plugin`, starts it earlier if a system setting (`0x000CBDCC`) is 1 and `0x0070F20C` is 0. **[I]** The setting says that first-time setup is finished, so this is the normal case.
 3. When that sequence ends, `0x000D01B4` sets `0x0070F181`, clears `0x0070F185` and tries the gate again.
 4. With `0x0070F181` set, calls `0x000CD948`.
 
-`0x000CD948` finds the `xmb_plugin` view and requests its interface `0x584D4232` (ASCII `XMB2`). It calls the first entry in that interface with `0x10`, or `0x11` for some restart cases. **[I]** This makes the XMB visible. The trace leaves `vsh.elf` here.
+`0x000CD948` finds the `xmb_plugin` view and requests its interface `0x584D4232` (ASCII `XMB2`). It calls the first entry in that interface with `0x10`, or `0x11` for some restart cases. This makes the XMB visible. It then calls the `system_plugin` entry at `0x20` with 500 ms and 1, which fades the background in.
 
 ## 6. Frame loop
 
@@ -137,18 +137,67 @@ Addresses in this section are in `/PS3_OS/03_Plugins/Explore_XMB/xmb_plugin.sprx
 `0x0000A3E8` receives two category and item pairs, at event offsets `0x0C`/`0x10` and `0x14`/`0x18`. The first is the new selection and the second is the old one, as set by `PhXmBar` in `vsh.elf`.
 
 1. It works out a direction. 0 is left, 1 is right, 2 is up and 3 is down.
-2. It calls `0x00002638`, which passes the selected item's widget to another interface as event 9. The receiver is not identified.
+2. It calls `0x00002638`, which sends event 0, sub-event 9 to `custom_render_plugin`, with the direction. The sparkles react to it.
 3. If the category is unchanged, it calls that category's handler at table offset `0x1C`.
 4. If the category changed, it calls the second pair's category at `0x24`, then the first pair's category at `0x20`. These are leave and enter.
 
 This callback reports a move that PAF has already started. See [navigation.md](navigation.md).
 
+## 8. Cold boot sequence
+
+`0x000CD628` does the following:
+
+1. Calls the `system_plugin` entry at `0x20` with 0 ms and 1.
+2. Sets `0x0070F185` and registers `0x000D01B4` as the listener of the `custom_render_plugin` view.
+3. Sends event 1, sub-event 0 to that view.
+
+### Fading the background
+
+The `system_plugin` table is at `0x4DD78` in `basic_plugins.sprx`. Its entry at `0x20` (`0x852C`, then `0x6DB4`) takes milliseconds and a flag. It shows or hides two widgets, which have not been traced, and sends `custom_render_plugin` event 0 with sub-event 2 (show) or 3 (hide).
+
+`basic_plugins.sprx` registers four tables of view callbacks, at `0x4DD38` and every 16 bytes after. `0x000D1F7C` asks for table 1 for `system_plugin`, 2 for `msgdialog_plugin` and 3 for `impose_plugin`.
+
+### Events of `custom_render_plugin`
+
+The dispatcher is at `0x15330`. Addresses from here on are in `custom_render_plugin.sprx.elf`.
+
+| Event | Effect |
+|---|---|
+| 0, 2 | Fades the scene to the brightness at `0xA03BC`, 1 by default |
+| 0, 3 | Fades the scene to black |
+| 0, 7 | Sets the brightness to 1 − 0.15n over one second, for n below 6 |
+| 0, 9 | A menu step: 0 left, 1 right, 2 up, 3 down |
+| 1, 0 | Opens `page_coldboot`, plays `anim_coldboot2`, starts the boot logo and the boot sound |
+| 1, 5 | Reports whether `page_coldboot` is open |
+
+### Timeline
+
+`anim_coldboot2` in `custom_render_plugin.rco` sets the times. The table at `0x9CBC0` connects its events to code.
+
+| Time | Event | Effect |
+|---|---|---|
+| 0 ms | `BootBG2`, `0x110DC` | Restarts the wave on a black backdrop, which comes in over 7.5 s in the colours of 10 o'clock |
+| 4,000 ms | `NormalBG2`, `0x11B20` | Eases to the settings for the time of day |
+| 5,500 ms | `ShowGUI`, `0x4110` | Lets the clock take over and calls the listener, which shows the XMB |
+| 10,000 ms | `Finished`, `0x3C10` | Closes the page |
+
+### The menu appears
+
+`xmb_plugin` hides the bar as its page is made (`0x5A0C`). When the page becomes active, `0x66F8` and `0x2838` call `paf::PhXmBar::ShowFade` with 1.2 times the value at `+0x520`, which starts at 200. The icons, names and current rows fade in together over 240 ms, on the same curve as navigation. **[I]** The page events are identified by their place in the event table, not by name. The same call also sets a target position for the bar, which has not been traced.
+
+### The logo
+
+`0x180C8` loads `raf.sprx` and `coldboot.raf`, a compressed scene with a compiled script. The script fades the logo in, moves a light across it, exchanges a glow for the "PlayStation 3" line and fades both out by 5.6 s.
+
+`src/raf` is a port of Nagare's player. For the values Nagare captured from a console, it agrees to within 0.0002. The bezier in `raf.sprx` (`0x14228`) uses x2 where y2 belongs, and we keep that.
+
+Not done: the boot sound (`coldboot_stereo.ac3` or `coldboot_multi.ac3`), which needs an AC-3 decoder. The time PAF takes between the steps of an animation has not been traced; ours carries the rest of a frame over to the next step.
+
 ## Unresolved
 
 - The third PAF frame call.
-- The first-time checks in `0x000CF368` and the boot sequence it starts.
+- The first-time checks in `0x000CF368`.
 - What `0x10` and `0x11` mean to the `XMB2` interface.
-- What receives event 9 when the selection moves.
 - The display update callback `0x000C767C`, and `0x000BBB44` and `0x000C3BB4` in the frame loop.
 
 ## Next step

@@ -13,6 +13,11 @@ class PAF_API FrameClock {
 public:
     explicit FrameClock(float frame_ms = 1000.0f / 60.0f);
 
+    // The shell's clock, for plugins that start animations. Never null once the
+    // shell runs.
+    static const FrameClock& Current();
+    static void SetCurrent(const FrameClock* clock);
+
     // Averages the last six frame times and snaps near-whole results.
     void Update(std::chrono::microseconds delta);
 

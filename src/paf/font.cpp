@@ -31,6 +31,33 @@ constexpr FT_UInt kMetricsSize = 64;  // 0x690068
 
 int CeilTo64(FT_Pos value) { return static_cast<int>((value + 63) >> 6); }
 
+// In 1/64 pixels; the width is rounded up to whole pixels.
+struct Extent {
+    int advance = 0, width = 0;
+};
+
+// Characters a line may end after, may not end with, and may not start with.
+constexpr std::u16string_view kBreakAfter = u")}]!@#%^&*-=_+;:~,./<>?\t\n ";  // 0x6FB120
+constexpr std::u16string_view kNoEnd =                                          // 0x6FB158
+    u"\uFF40\u2018\u201C\uFF08\u3014\uFF3B\uFF5B\u3008\u300A\u300C\u300E\u3010\u00A9\u00AE"
+    u"\u2122\u00A0\uFF0A({[$\\*";
+constexpr std::u16string_view kNoStart =  // 0x6FB188
+    u"\u3001\u3002\uFF0C\uFF0E\u30FB\uFF1A\uFF1B\u30FC\uFF1F\uFF01\u309B\u309C\u00B4\u30FD"
+    u"\u30FE\u309D\u309E\u3003\u3005\u2026\u2025\u2019\u201D\uFF09\u3015\uFF3D\uFF5D\u3009"
+    u"\u300B\u300D\u300F\u3011\u00A9\u00AE\u2122\u00A0\uFF0A)}].,?!:;*";
+
+// Whether a line may end between two characters. 0x393370.
+bool CanBreak(char16_t before, char16_t after) {
+    const auto in = [](std::u16string_view set, char16_t c) {
+        return set.find(c) != std::u16string_view::npos;
+    };
+    // Chinese, Japanese and Korean text breaks anywhere the tables allow.
+    const bool ideographic = before >= 0x250 && !(before >= 0x386 && before < 0x500);
+    if (ideographic ? in(kNoEnd, before) : !in(kBreakAfter, before)) return false;
+    if (in(kNoStart, after)) return false;
+    return before != u'.' || in(kBreakAfter, after);
+}
+
 void Check(FT_Error error, const char* what) {
     if (error) throw std::runtime_error(std::format("{} failed ({})", what, error));
 }
@@ -51,6 +78,7 @@ struct PhFont::Impl {
     }
 
     FT_GlyphSlot Load(char16_t character) const {
+        if (character < 0x20) return nullptr;
         for (const Face& face : faces) {
             const FT_UInt index = FT_Get_Char_Index(face.face, character);
             if (!index) continue;
@@ -60,6 +88,12 @@ struct PhFont::Impl {
             return face.face->glyph;
         }
         return nullptr;
+    }
+
+    Extent Measure(char16_t character) const {
+        const FT_GlyphSlot glyph = Load(character);
+        if (!glyph) return {};
+        return {static_cast<int>(glyph->advance.x), CeilTo64(glyph->metrics.width) * 64};
     }
 };
 
@@ -100,12 +134,22 @@ std::expected<std::unique_ptr<PhFont>, std::string> PhFont::Open(
     return std::unexpected(std::string(error.what()));
 }
 
-std::expected<TextImage, std::string> PhFont::DrawLine(std::u16string_view text, float size) try {
-    if (!(size >= 1.0f && size <= 512.0f)) return std::unexpected("unreasonable text size");
+void PhFont::SetSize(float size) {
+    if (!(size >= 1.0f && size <= 512.0f)) throw std::runtime_error("unreasonable text size");
     for (const Impl::Face& face : impl_->faces) {
         Check(FT_Set_Char_Size(face.face, 0, static_cast<FT_F26Dot6>(size * 64.0f), 0, 0),
               "setting the font size");
     }
+}
+
+// The upper edge of text whose first baseline is at 0. 0x38DAD0.
+float PhFont::BaselineTop(float size) const {
+    return static_cast<float>(CeilTo64(static_cast<int>(size * ascent_ * 64.0f)));
+}
+
+// `top` is the upper edge relative to the text's position. SetSize must have
+// been called.
+TextImage PhFont::DrawAt(std::u16string_view text, float size, std::uint16_t alignment, float top) {
     // 0x378C98, in 1/64 pixels.
     const int ascent = static_cast<int>(size * ascent_ * 64.0f);
     const int height = static_cast<int>(size * line_height_ * 64.0f);
@@ -119,12 +163,9 @@ std::expected<TextImage, std::string> PhFont::DrawLine(std::u16string_view text,
     int end = 0;
     for (const char16_t character : text) {
         pens.push_back(pen);
-        const FT_GlyphSlot glyph = character < 0x20 ? nullptr : impl_->Load(character);
-        end = pen;
-        if (!glyph) continue;
-        const int advance = static_cast<int>(glyph->advance.x);
-        end = pen + std::max(advance, CeilTo64(glyph->metrics.width) * 64);
-        pen += advance;
+        const Extent extent = impl_->Measure(character);
+        end = pen + std::max(extent.advance, extent.width);
+        pen += extent.advance;
     }
     const int width = CeilTo64(std::max(pen, end));
 
@@ -138,7 +179,7 @@ std::expected<TextImage, std::string> PhFont::DrawLine(std::u16string_view text,
     for (std::size_t i = 3; i < image.pixels.size(); i += 4) image.pixels[i] = 0;
 
     for (std::size_t i = 0; i < text.size(); ++i) {
-        const FT_GlyphSlot glyph = text[i] < 0x20 ? nullptr : impl_->Load(text[i]);
+        const FT_GlyphSlot glyph = impl_->Load(text[i]);
         if (!glyph) continue;
         // Glyphs keep their position to 1/64 pixel, both ways (libfontFT 0x869C).
         const int x = pens[i] + 64;
@@ -159,10 +200,138 @@ std::expected<TextImage, std::string> PhFont::DrawLine(std::u16string_view text,
         }
     }
     // 0x38DAD0 and 0x39575C.
-    result.centre = {static_cast<float>(image.width) / 2 - 1.0f -
-                         std::round(static_cast<float>(width) * 0.5f),
-                     static_cast<float>(baseline) - static_cast<float>(image.height) / 2, 0.0f};
+    const float left =
+        (alignment & 0x0F) == anchor::Left ? 0.0f : -std::round(static_cast<float>(width) * 0.5f);
+    result.centre = {left - 1.0f + static_cast<float>(image.width) / 2,
+                     top - static_cast<float>(image.height) / 2, 0.0f};
     return result;
+}
+
+gfx::Image MakeTextGlow(const gfx::Image& line) {
+    constexpr int kHalf = 12;
+    constexpr int kTaps = 2 * kHalf + 1;
+    // 0x407440. Shifted so that the outermost weights are 0.
+    std::array<float, kTaps> weights;
+    for (int i = 0; i < kTaps; ++i) {
+        const float t = static_cast<float>(i - kHalf) * 2.355f / static_cast<float>(kHalf);
+        weights[i] = std::exp(t * t / -0.56f) * 2.5f / std::sqrt(6.36158561706543f);
+    }
+    const float end = weights[0];
+    float sum = 0.0f;
+    for (float& weight : weights) sum += weight -= end;
+    for (float& weight : weights) weight /= sum;
+
+    // 0x407928: each pixel is the mean of four, counting those outside as 0.
+    const int from_width = static_cast<int>(line.width);
+    const int from_height = static_cast<int>(line.height);
+    const int half_width = (from_width + 1) / 2;
+    const int half_height = (from_height + 1) / 2;
+    const int width = half_width + 2 * kHalf;
+    const int height = half_height + 2 * kHalf;
+    const auto coverage = [&](int x, int y) -> int {
+        if (x >= from_width || y >= from_height) return 0;
+        return line.pixels[(std::size_t{line.width} * y + x) * 4 + 3];
+    };
+    std::vector<float> pixels(std::size_t(width) * height);
+    for (int y = 0; y < half_height; ++y) {
+        for (int x = 0; x < half_width; ++x) {
+            const int total = coverage(2 * x, 2 * y) + coverage(2 * x + 1, 2 * y) +
+                              coverage(2 * x, 2 * y + 1) + coverage(2 * x + 1, 2 * y + 1);
+            pixels[std::size_t(width) * (y + kHalf) + x + kHalf] = static_cast<float>(total / 4);
+        }
+    }
+
+    // 0x407D7C, along rows and then columns.
+    const auto blur = [&](int step_x, int step_y) {
+        std::vector<float> result(pixels.size());
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                float total = 0.0f;
+                for (int i = 0; i < kTaps; ++i) {
+                    const int from_x = x + (i - kHalf) * step_x;
+                    const int from_y = y + (i - kHalf) * step_y;
+                    if (from_x < 0 || from_x >= width || from_y < 0 || from_y >= height) continue;
+                    total += weights[i] * pixels[std::size_t(width) * from_y + from_x];
+                }
+                result[std::size_t(width) * y + x] = total;
+            }
+        }
+        pixels = std::move(result);
+    };
+    blur(1, 0);
+    blur(0, 1);
+
+    constexpr float kGain = 4.0f;
+    gfx::Image glow{static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height), 1, {}};
+    glow.pixels.assign(pixels.size() * 4, 0xFF);
+    for (std::size_t i = 0; i < pixels.size(); ++i) {
+        glow.pixels[i * 4 + 3] =
+            static_cast<std::uint8_t>(std::clamp(pixels[i] * kGain, 0.0f, 255.0f));
+    }
+    return glow;
+}
+
+std::expected<TextImage, std::string> PhFont::DrawLine(std::u16string_view text, float size) try {
+    SetSize(size);
+    return DrawAt(text, size, anchor::Centre | anchor::Baseline, BaselineTop(size));
+} catch (const std::exception& error) {
+    return std::unexpected(std::string(error.what()));
+}
+
+// 0x393010, for left aligned text (style 0x31 = 1) with styles 0x2E and 0x30 on.
+std::expected<std::vector<std::u16string>, std::string> PhFont::BreakLines(
+    std::u16string_view text, float size, float width) try {
+    SetSize(size);
+    const int limit = static_cast<int>(std::ceil(width)) * 64;  // 0x38F4A0
+    const auto at = [&](std::size_t i) { return i < text.size() ? text[i] : u'\0'; };
+    std::vector<std::u16string> lines;
+    std::size_t start = 0;
+    while (start < text.size()) {
+        std::size_t end = start;
+        int pen = 0;
+        bool full = false;
+        for (; end < text.size() && text[end] != u'\n'; ++end) {
+            const Extent extent = impl_->Measure(text[end]);
+            if (limit && limit < pen + extent.width) {
+                full = true;
+                break;
+            }
+            pen += extent.advance;
+        }
+        if (full) {
+            std::size_t at_break = end;
+            while (at_break > start && !CanBreak(at(at_break - 1), at(at_break))) --at_break;
+            // Without a place to break, the line is simply cut. The firmware would
+            // give up on a box narrower than one character; we use one.
+            end = at_break > start ? at_break : std::max(end, start + 1);
+        }
+        lines.emplace_back(text.substr(start, end - start));
+        while (at(end) == u' ') ++end;
+        start = at(end) == u'\n' ? end + 1 : end;
+    }
+    return lines;
+} catch (const std::exception& error) {
+    return std::unexpected(std::string(error.what()));
+}
+
+std::expected<std::vector<TextImage>, std::string> PhFont::DrawLines(std::u16string_view text,
+                                                                     const TextStyle& style) try {
+    const auto lines = BreakLines(text, style.size, style.wrap_width);
+    if (!lines) return std::unexpected(lines.error());
+    // Lines are one text size apart, not one line height (0x38F4A0, 0x37B998).
+    const float pitch = style.size + style.line_spacing;
+    const int vertical = style.anchor & 0xF0;
+    float top = vertical == anchor::Baseline ? BaselineTop(style.size) : 0.0f;
+    if (vertical == anchor::Middle) {
+        const float height = pitch * static_cast<float>(lines->size()) - style.line_spacing;
+        top = std::round(std::ceil(height) * 0.5f);  // 0x38F150 rounds it up first
+    }
+    std::vector<TextImage> images;
+    for (const std::u16string& line : *lines) {
+        images.push_back(DrawAt(line, style.size, style.anchor, top));
+        top -= pitch;
+    }
+    return images;
 } catch (const std::exception& error) {
     return std::unexpected(std::string(error.what()));
 }

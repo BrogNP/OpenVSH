@@ -26,6 +26,9 @@ public:
         XMenu = 0x804,
         XList = 0x805,
         AnimationTable = 0x900,
+        Animation = 0x901,
+        AnimationDelay = 0x907,
+        AnimationEvent = 0x908,
     };
 
     struct Node {
@@ -54,6 +57,10 @@ public:
     std::expected<std::u16string, std::string> Text(std::uint16_t language,
                                                     std::string_view name) const;
 
+    // What an AnimationEvent step calls, for example
+    // native:/anim_coldboot_ShowGUI. Empty if the step names nothing.
+    std::string EventName(const Node& step) const;
+
 private:
     // The strings of one language: a UTF-16 block the text nodes point into.
     struct TextBlock {
@@ -64,6 +71,7 @@ private:
 
     std::vector<Node> nodes_;
     std::vector<std::uint8_t> labels_;
+    std::vector<std::uint8_t> events_;  // strings, each ended by a zero
     std::vector<TextBlock> texts_;
     std::vector<std::uint8_t> images_;
 };

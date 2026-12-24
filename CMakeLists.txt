@@ -72,11 +72,14 @@ add_library(vsh_core OBJECT
     src/paf/layout_table.cpp
     src/paf/log.cpp
     src/paf/module.cpp
+    src/paf/png.cpp
     src/paf/rco.cpp
     src/paf/timer.cpp
     src/paf/view.cpp
     src/paf/widget.cpp
     src/paf/xm_bar.cpp
+    src/paf/xm_list.cpp
+    src/platform/local_time.cpp
     src/platform/path_resolver.cpp
     src/vsh/startup.cpp)
 target_include_directories(vsh_core PUBLIC src)
@@ -130,14 +133,64 @@ function(openvsh_add_sprx name)
     openvsh_warnings(${name})
 endfunction()
 
+openvsh_add_sprx(basic_plugins src/basic_plugins/basic_plugins.cpp)
+openvsh_add_sprx(raf src/raf/player.cpp src/raf/raf.cpp src/raf/scene.cpp)
+openvsh_add_shaders(raf src/raf/shaders/sce01.frag src/raf/shaders/sce01.vert)
+target_link_libraries(raf PRIVATE zlibstatic)
+target_include_directories(raf PRIVATE ${zlib_SOURCE_DIR} ${zlib_BINARY_DIR})
 openvsh_add_sprx(xmb_plugin src/xmb_plugin/xmb_plugin.cpp)
+openvsh_add_sprx(explore_plugin
+    src/explore_plugin/category.cpp
+    src/explore_plugin/explore_plugin.cpp
+    src/explore_plugin/rows.cpp
+    src/xmbml/xmbml.cpp)
+openvsh_add_sprx(category_setting_plugin
+    src/category_setting_plugin/category_setting_plugin.cpp
+    src/category_setting_plugin/setting_list.cpp)
 openvsh_add_sprx(custom_render_plugin
     src/custom_render_plugin/custom_render_plugin.cpp
+    src/custom_render_plugin/firmware_files.cpp
     src/custom_render_plugin/icon_renderer.cpp
-    src/custom_render_plugin/icon_settings.cpp)
+    src/custom_render_plugin/icon_settings.cpp
+    src/custom_render_plugin/mnu.cpp
+    src/custom_render_plugin/particles.cpp
+    src/custom_render_plugin/scene.cpp
+    src/custom_render_plugin/scene_renderer.cpp
+    src/custom_render_plugin/scene_settings.cpp
+    src/custom_render_plugin/scene_tables.cpp
+    src/custom_render_plugin/wave.cpp)
 openvsh_add_shaders(custom_render_plugin
+    src/custom_render_plugin/shaders/backdrop.frag
+    src/custom_render_plugin/shaders/backdrop_music.frag
+    src/custom_render_plugin/shaders/capture.frag
+    src/custom_render_plugin/shaders/composite.frag
+    src/custom_render_plugin/shaders/copy.frag
+    src/custom_render_plugin/shaders/fullscreen.vert
+    src/custom_render_plugin/shaders/gaussian.frag
+    src/custom_render_plugin/shaders/glare_apply.frag
+    src/custom_render_plugin/shaders/glare_level.frag
+    src/custom_render_plugin/shaders/glare_source.frag
+    src/custom_render_plugin/shaders/icon.frag
     src/custom_render_plugin/shaders/icon.vert
-    src/custom_render_plugin/shaders/icon.frag)
+    src/custom_render_plugin/shaders/particle_glare.frag
+    src/custom_render_plugin/shaders/particle_glare.vert
+    src/custom_render_plugin/shaders/particle_quad.frag
+    src/custom_render_plugin/shaders/particle_quad.vert
+    src/custom_render_plugin/shaders/wave.frag
+    src/custom_render_plugin/shaders/wave.vert)
+
+# A table inside the firmware's custom_render_plugin.sprx, so the user has to
+# supply it. It goes next to our plugin; without it there is no wave.
+set(OPENVSH_WAVE_START "${CMAKE_SOURCE_DIR}/local/fw493/wave_lines_start.bin" CACHE FILEPATH
+    "What tools/extract_wave_start.py wrote.")
+if(EXISTS "${OPENVSH_WAVE_START}")
+    add_custom_command(TARGET custom_render_plugin POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${OPENVSH_WAVE_START}"
+            "$<TARGET_FILE_DIR:custom_render_plugin>/custom_render_plugin.wave"
+        VERBATIM)
+else()
+    message(STATUS "OPENVSH_WAVE_START is missing, so there will be no wave")
+endif()
 
 enable_testing()
 add_subdirectory(tests)

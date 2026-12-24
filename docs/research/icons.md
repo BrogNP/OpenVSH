@@ -35,7 +35,7 @@ All are in `/dev_flash/vsh/resource/qgl`. A QRC is an archive of named files, op
 |---|---|---|---|---|---|
 | Set | night | yoake (dawn) | day | higure (dusk) | night |
 
-Between those hours it blends from one to the next, with a weight that is linear in time. The weight is passed to `qgl_base` (`0x39D6C`), whose own interpolation between the two sets has not been traced; we use a straight line **[I]**. The sets differ only in light direction, tint strength and `GLASS`.
+Between those hours it blends from one to the next, with a weight that is linear in time. `0x39D6C` in `qgl_base` turns that weight into a smoothstep before it mixes the two sets. The sets differ only in light direction, tint strength and `GLASS`.
 
 The tint is `amb.bmp` sampled at the time of day and at (month + fraction of month) / 12 + 1/24 (`0x10900`, `0x449B4`), with wrapping. This is where the monthly colour enters the icons: January is silver, December red.
 
@@ -51,7 +51,7 @@ This applies while the default theme's wave is visible (flag `0xA03AE`). With a 
 | `ChangingColor` | Tint colour, `TIME COLOR MIX` |
 | `Ambiant` | `AMB` colour, icon opacity |
 | `ParallaxAndGlow` | `EXPOSE`, its inverse, `PAR BIAS`, `PAR SCL` |
-| `Eye` | Icon position relative to the camera, less 400 in x; w is the size |
+| `Eye` | Camera position seen from the icon (`vsh.elf` `0x40754` returns the inverse matrix), less 400 in x; w is the size |
 | `EnvRot` | cos and sin of an angle that turns once every 700 frames, brightness and its inverse |
 | `ShadowParams` | `SHADOW STREN`, `X`, `Y` |
 | `RefractParams` | `REFR` R, G and B × `REFR SCL`, then `REFR TWEAK` |
@@ -61,15 +61,14 @@ A light's direction is (sin Z cos X, sin Z sin X, cos Z) for its `ANG Z` and `AN
 
 The shader depends on output height. Above 720 lines it is `icons_no_ss`; at 720 and below it is `icons_full_ss`, with a mipmap bias of −0.4, or −0.8 at 576 and below.
 
-`BackgroundMap` is a blurred copy of the screen behind each icon.
+`BackgroundMap` holds the 128×128 pixels around the icon's centre, copied just before that icon draws (`0x6FD80`, called from `0x40CE8`), so it includes icons drawn earlier. The `REFR BLUR` setting only limits the mipmap level. The copy has one level, so nothing is blurred. For outputs above 1080 lines we copy a proportionally larger square.
 
 ## Verification
 
-`icon.frag` was compared with the original microcode, run in an interpreter on the same inputs over a coloured background. For seven icons no pixel differed by more than 1.1 levels out of 255. This checks the shader, not the inputs in the table above, which come from the static trace. No comparison with a console or RPCS3 has been made.
+`icon.frag` was compared with the original microcode, run in an interpreter on the same inputs over a coloured background. For seven icons no pixel differed by more than 1.1 levels out of 255. This checks the shader, not the inputs in the table above, which come from the static trace. The result has been judged by eye against a PS3, with no visible difference; it has not been measured.
 
 ## Not done
 
-- `BackgroundMap` is black until the wave exists, so the icons look dark.
-- `icons_full_ss` for 720 lines and below. Only its mipmap bias is ported.
+- `icons_full_ss` for 720 lines and below. Only its mipmap bias is ported. It averages the same shading over five samples: the centre × 1/2 and four around it × 1/8, placed by `MULTI SAMP` and `MULTI ROT`.
 - Theme icons.
 - The lights can also be rotated by an animated value at renderer `+0x2A0`. It starts as no rotation; what changes it has not been traced.

@@ -62,15 +62,41 @@ The name (`0x3EDEC4`) is white with no shadow, size `grid[0x15]` (21). It is cen
 
 `xmb_plugin` removes the TV category (`0x9320`) unless the conditions at `0x89EC`, `0x8120` and `0x8210` hold, which leaves nine. The bar starts on Users (`0x603C`). Later loads restore the last category, saved at `0x64F8`; we do not do that yet.
 
-## Items in a list
+## Rows in a list
 
-Not implemented yet. For the default list type (`0x3B2E04`):
+A category's list is a `PhXmList` (constructor `0x3B6B64`), and each row a `PhXmItem` (init `0x3FD29C`, layout `0x3F85BC`, animation targets `0x400DA8`). Ported in `src/paf/xm_list.cpp`. What the rows contain is in [explore.md](explore.md).
 
-- row pitch `grid[0x67]`
-- extra gap above the focused row `grid[0x73]`, and below it `grid[0x7F]`
-- four rows above the focus (`grid[0x8E]`) and six below (`grid[0x92]`)
+`SetItemType` (`0x3B2E04`) chooses the spacing. Categories use type 1:
 
-The focused row stays at y = 0. Rows are recycled as the list scrolls.
+| | Type 0 | Type 1 | At 1080 lines, type 1 |
+|---|---|---|---|
+| Distance between rows | `grid[0x67]` | `grid[0x68]` | 80 |
+| Extra gap above the focused row | `grid[0x73]` | `grid[0x74]` | 305 |
+| Extra gap below it | `grid[0x7F]` | `grid[0x80]` | 95 |
+| Rows kept above | `grid[0x8E]` | `grid[0x8F]` | 4 |
+| Rows kept below | `grid[0x92]` | `grid[0x93]` | 6 |
+
+The focused row stays at the list's own position. When the focus moves, only the list's origin and the two rows involved glide (`0x3AF45C`, `0x3AF6A8`); the resting places of the others do not change. A row that comes into range is made at its resting place, unfocused.
+
+| | Focused | Others |
+|---|---|---|
+| Icon size | full | × 0.42 |
+| Text opacity | 1 | 0.45, times styles `0x54` (title) and `0x58` (description) |
+
+The change takes 200 ms with curve 5.
+
+The focused row's title glows while its list has the focus (`+0x3A1`, set by `FocusIn` `0x3B0D90` and cleared by `FocusOut` `0x3B4484`), which is the selected category. The strength starts at 0.30, reaches 0.68 after 600 ms and returns, in a straight line both ways (timer `0x100000E`, callback `0x39D8B4`). `BlinkStart` (`0x3BAA64`) starts the pulse again on every move; `BlinkEnd` (`0x3BA9D4`) removes the glow at once. How it is drawn is in [text.md](text.md). A second mode, for rows with `+0x2AC` = 2, is not ported.
+
+Text starts at the x given by style `0x69`, whatever the icon's size:
+
+| | Size | Anchor | y | Width | Line spacing |
+|---|---|---|---|---|---|
+| Title | `grid[0x12]` (32) | left, middle | `grid[0x59]` (5) | `grid[0x2D]` (964), or `grid[0x3A]` (720) for class `0xC` | 1 |
+| Description | `grid[0x17]` (18) | left, top | −`grid[0x4F]` (−18) | the title's | 3 |
+
+Rows can be set all at once (`SetItemNum` `0x3B0FE4`, `Redraw` `0x3B0EEC`), or added one at a time (`InsertItem` `0x3B7644`), which moves the others aside over the given time.
+
+`SetArrowAlpha(0)` hides the arrow in categories. Not done: titles that scroll when too long (`vsh::ScrollText`), the third text line, and the scrollbar shown during fast scrolling (explore `0x69FB0`, `0x6C278`).
 
 ## Category icons
 

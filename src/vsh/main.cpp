@@ -9,6 +9,7 @@
 #include "paf/timer.h"
 #include "paf/view.h"
 #include "paf/xm_bar.h"
+#include "platform/local_time.h"
 #include "platform/path_resolver.h"
 #include "platform/window.h"
 #include "vsh/startup.h"
@@ -16,8 +17,12 @@
 #include <charconv>
 #include <chrono>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
+#include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -29,11 +34,19 @@ struct Options {
     std::filesystem::path firmware;
     int frames = 0;  // 0 runs until the window closes
     bool show_layout = false;
+    bool boot_sequence = true;
+    std::string keys;
+    std::optional<std::tm> time;
 };
 
 constexpr const char* kUsage =
     "usage: vsh [--firmware <4.93 dev_flash folder>] [--frames <count>] [--show-layout]\n"
+    "           [--keys <keys>] [--time <YYYY-MM-DDThh:mm>] [--skip-boot]\n"
     "--show-layout draws a box where each category icon belongs.\n"
+    "--keys presses L, R, U and D in turn once the rows have loaded, for screenshots;\n"
+    "a dot waits as long as a key.\n"
+    "--time sets the clock, which decides the colours of the background.\n"
+    "--skip-boot goes straight to the XMB.\n"
     "Without --firmware, the folder comes from OPENVSH_FIRMWARE, then from firmware.txt\n"
     "beside vsh.exe.";
 
@@ -46,12 +59,25 @@ Options ParseOptions(int argc, char** argv, const std::filesystem::path& program
             options.show_layout = true;
             continue;
         }
-        if ((name != "--firmware" && name != "--frames") || i + 1 == argc) {
+        if (name == "--skip-boot") {
+            options.boot_sequence = false;
+            continue;
+        }
+        if ((name != "--firmware" && name != "--frames" && name != "--keys" &&
+             name != "--time") || i + 1 == argc) {
             throw std::runtime_error(kUsage);
         }
         const std::string_view value = argv[++i];
         if (name == "--firmware") {
             options.firmware = value;
+        } else if (name == "--keys") {
+            if (value.find_first_not_of("LRUD.") != value.npos) throw std::runtime_error(kUsage);
+            options.keys = value;
+        } else if (name == "--time") {
+            std::istringstream text{std::string(value)};
+            std::tm time{};
+            if (!(text >> std::get_time(&time, "%Y-%m-%dT%H:%M"))) throw std::runtime_error(kUsage);
+            options.time = time;
         } else if (const auto [end, error] =
                        std::from_chars(value.data(), value.data() + value.size(), options.frames);
                    error != std::errc{} || end != value.data() + value.size()) {
@@ -92,6 +118,22 @@ paf::LayoutTable LoadLayout(const platform::PathResolver& resolver, const std::s
     return std::move(*table);
 }
 
+// The button that --keys holds at this time.
+std::uint32_t ScriptedButtons(std::string_view keys, float ms) {
+    constexpr float kStartMs = 1500.0f, kKeyMs = 160.0f, kHeldMs = 80.0f;
+    const float at = (ms - kStartMs) / kKeyMs;
+    if (at < 0.0f || at >= static_cast<float>(keys.size())) return 0;
+    const auto index = static_cast<std::size_t>(at);
+    if ((at - static_cast<float>(index)) * kKeyMs > kHeldMs) return 0;
+    switch (keys[index]) {
+        case 'L': return paf::pad::Left;
+        case 'R': return paf::pad::Right;
+        case 'U': return paf::pad::Up;
+        case 'D': return paf::pad::Down;
+        default: return 0;
+    }
+}
+
 // Boxes where the category icons belong.
 std::vector<gfx::Marker> LayoutMarkers() {
     std::vector<gfx::Marker> markers;
@@ -108,6 +150,7 @@ std::vector<gfx::Marker> LayoutMarkers() {
 }
 
 int Run(const Options& options, const std::filesystem::path& program_folder) {
+    if (options.time) platform::SetLocalTime(*options.time);
     const platform::PathResolver resolver(options.firmware, program_folder);
     CheckFirmware(resolver);
     platform::PathResolver::SetCurrent(&resolver);
@@ -121,15 +164,24 @@ int Run(const Options& options, const std::filesystem::path& program_folder) {
     const auto window = platform::Window::Create("OpenVSH", {1920, 1080});
     gfx::Renderer renderer(*window);
 
+    paf::SetTextureFactory([](const gfx::Image& image) {
+        return gfx::Renderer::Current()->CreateTexture(image.width, image.height, image.levels,
+                                                       image.pixels);
+    });
+
+    paf::FrameClock clock;
+    paf::FrameClock::SetCurrent(&clock);
+    paf::KeyRepeat keys;
+    paf::KeyRepeat::SetCurrent(&keys);
+
     // Order matters: views use modules, and running jobs use both.
     paf::ModuleTable modules(resolver);
     paf::JobQueue jobs;
     paf::ViewTable views(modules, resolver, jobs, kLanguage);
-    vsh::Startup startup(views, jobs);
+    vsh::Startup startup(views, jobs, options.boot_sequence);
     startup.Begin();
 
-    paf::FrameClock clock;
-    paf::KeyRepeat keys;
+    float shown_ms = 0.0f;  // since the XMB appeared
     auto previous = std::chrono::steady_clock::now();
     for (int frame = 0; window->Pump() && (options.frames == 0 || frame < options.frames);
          ++frame) {
@@ -137,9 +189,11 @@ int Run(const Options& options, const std::filesystem::path& program_folder) {
         clock.Update(std::chrono::duration_cast<std::chrono::microseconds>(now - previous));
         previous = now;
         const float ms = clock.GetFrameTime() * 1000.0f;
+        if (startup.phase() == vsh::Startup::Phase::XmbShown) shown_ms += ms;
 
         jobs.Dispatch();
-        for (const paf::KeyEvent& event : keys.Update(window->Buttons(), ms)) {
+        for (const paf::KeyEvent& event : keys.Update(
+                 window->Buttons() | ScriptedButtons(options.keys, shown_ms), ms)) {
             if (paf::PhWidget* const focused = paf::PhWidget::Focused()) {
                 focused->OnKeycode(event, clock);
             }

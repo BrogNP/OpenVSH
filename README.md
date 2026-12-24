@@ -15,7 +15,23 @@ build\Debug\vsh.exe
 
 CMake writes the firmware folder to `firmware.txt` beside `vsh.exe`. Edit that file, set `OPENVSH_FIRMWARE` or pass `--firmware <folder>` to use another.
 
-`vsh.exe` runs the startup sequence and loads `xmb_plugin`, whose category bar follows left and right, and `custom_render_plugin`, which draws the category icons with a port of the console's glass shader. The selected category shows its name in the console's font, in US English for now. The items under each category do not exist yet. The icons look dark because they tint what is behind them, and the wave does not exist yet. `--show-layout` draws a box where each icon belongs. The other plugins do not exist yet and are reported as missing.
+`vsh.exe` plays the cold boot sequence with the logo, then shows the XMB over the wave, whose colours follow the clock. The arrow keys or a controller move through the categories and their rows. Choosing a row does nothing yet, there is no sound, and text is in US English only. Plugins that do not exist yet are reported as missing.
+
+The wave needs one table from inside the firmware's `custom_render_plugin.sprx`. Decrypt that file with your own tools, run the script below, then configure CMake again. Without the table there is no wave and there are no sparkles.
+
+```
+python tools/extract_wave_start.py <decrypted elf> local/fw493/wave_lines_start.bin
+```
+
+Options for development:
+
+| Option | Effect |
+|---|---|
+| `--skip-boot` | Goes straight to the XMB |
+| `--time 2026-08-02T23:00` | Sets the clock |
+| `--keys RR.D` | Presses left (`L`), right (`R`), up (`U`) or down (`D`) by itself; a dot waits |
+| `--frames 300` | Quits after that many frames |
+| `--show-layout` | Draws a box where each category icon belongs |
 
 ## Follow the entry point
 

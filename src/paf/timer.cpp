@@ -26,6 +26,17 @@ float DampingFor(Curve curve, int frames) {
 
 }  // namespace
 
+namespace {
+const FrameClock* g_clock = nullptr;
+}
+
+const FrameClock& FrameClock::Current() {
+    static const FrameClock nominal;
+    return g_clock ? *g_clock : nominal;
+}
+
+void FrameClock::SetCurrent(const FrameClock* clock) { g_clock = clock; }
+
 FrameClock::FrameClock(float frame_ms) : interval_(frame_ms * 0.001f), rate_(1.0f / interval_) {
     deltas_.fill(interval_);
 }

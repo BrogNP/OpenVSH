@@ -1,0 +1,58 @@
+#pragma once
+
+#include "paf/export.h"
+
+#include <cstdint>
+#include <expected>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace paf {
+
+// Reader for PS3 RCO resources (big-endian, version 0x130).
+class PAF_API Rco {
+public:
+    enum Type : std::uint16_t {
+        Root = 0x101,
+        TextTable = 0x300,
+        TextLanguage = 0x301,
+        TextureTable = 0x400,
+        Texture = 0x401,
+        ObjectTable = 0x800,
+        Page = 0x801,
+        XMenu = 0x804,
+        XList = 0x805,
+        AnimationTable = 0x900,
+    };
+
+    struct Node {
+        std::uint16_t type;
+        std::string name;                 // empty when unnamed
+        std::vector<std::uint8_t> data;   // type-specific attributes, big-endian
+        std::vector<std::uint32_t> children;
+
+        std::uint16_t U16(std::size_t offset) const;
+        std::uint32_t U32(std::size_t offset) const;
+    };
+
+    static std::expected<Rco, std::string> Parse(std::span<const std::uint8_t> file);
+
+    const Node& root() const { return nodes_.front(); }
+    const Node& node(std::uint32_t index) const { return nodes_[index]; }
+    std::span<const Node> nodes() const { return nodes_; }
+
+    // First node with this type, and this name when one is given.
+    const Node* Find(std::uint16_t type, std::string_view name = {}) const;
+
+    // The stored image file: GIM, PNG or JPEG.
+    std::expected<std::vector<std::uint8_t>, std::string> TextureData(const Node& texture) const;
+
+private:
+    std::vector<Node> nodes_;
+    std::vector<std::uint8_t> images_;
+};
+
+}  // namespace paf

@@ -1,0 +1,258 @@
+#include "test_plugin.h"
+
+#include "paf/job.h"
+#include "paf/key_repeat.h"
+#include "paf/layout_table.h"
+#include "paf/module.h"
+#include "paf/rco.h"
+#include "paf/timer.h"
+#include "paf/view.h"
+#include "platform/path_resolver.h"
+
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <thread>
+
+namespace {
+
+int g_failures = 0;
+
+void Expect(bool ok, const char* what, int line) {
+    if (ok) return;
+    ++g_failures;
+    std::printf("FAILED line %d: %s\n", line, what);
+}
+#define EXPECT(condition) Expect((condition), #condition, __LINE__)
+
+bool Near(float a, float b, float tolerance = 1e-4f) { return std::abs(a - b) <= tolerance; }
+
+using std::chrono::microseconds;
+
+void TestFrameClock() {
+    paf::FrameClock clock;
+    for (int i = 0; i < 6; ++i) clock.Update(microseconds(16667));
+    EXPECT(clock.elapsed_frames() == 1.0f);
+    for (int i = 0; i < 6; ++i) clock.Update(microseconds(33400));
+    EXPECT(clock.elapsed_frames() == 2.0f);  // 2.004 snaps down
+    for (int i = 0; i < 6; ++i) clock.Update(microseconds(6944));
+    EXPECT(Near(clock.elapsed_frames(), 0.41664f));  // 144 Hz stays fractional
+    for (int i = 0; i < 6; ++i) clock.Update(std::chrono::seconds(5));
+    EXPECT(Near(clock.elapsed_frames(), 6.0f));  // long stalls are capped at 0.1 s
+}
+
+void TestNavigationCurve() {
+    const paf::FrameClock clock;
+    paf::PhTimer timer(clock, 200.0f, 0.0f, paf::Curve::Damp);
+    EXPECT(Near(timer.Step(clock), 1.0f / (6.0f * 0.33333299f + 2.2f)));
+    float p = timer.progress();
+    int frames = 1;
+    while (timer.state() != paf::PhTimer::State::Done && frames < 200) {
+        const float next = timer.Step(clock);
+        EXPECT(next >= p);
+        p = next;
+        if (++frames == 11) EXPECT(Near(p, 0.9498f, 1e-3f));
+    }
+    EXPECT(p == 1.0f);
+    EXPECT(frames > 40 && frames < 55);
+}
+
+void TestTimedCurves() {
+    const paf::FrameClock clock;
+    paf::PhTimer linear(clock, 500.0f, 0.0f, paf::Curve::Linear);
+    for (int i = 0; i < 15; ++i) linear.Step(clock);
+    EXPECT(Near(linear.progress(), 0.5f, 0.02f));
+
+    paf::PhTimer delayed(clock, 100.0f, 100.0f, paf::Curve::Sine);
+    EXPECT(delayed.Step(clock) == 0.0f);
+    EXPECT(delayed.state() == paf::PhTimer::State::Delay);
+
+    paf::PhTimer swing(clock, 100.0f, 0.0f, paf::Curve::Linear, paf::Repeat::PingPong);
+    bool peaked = false;
+    bool returned = false;
+    for (int i = 0; i < 30; ++i) {
+        const float p = swing.Step(clock);
+        peaked |= p == 1.0f;
+        returned |= peaked && p == 0.0f;
+    }
+    EXPECT(peaked && returned);
+}
+
+void TestKeyRepeat() {
+    namespace pad = paf::pad;
+    using paf::KeyEvent;
+    using paf::Keycode;
+    using Events = std::vector<KeyEvent>;
+    paf::KeyRepeat keys;
+    EXPECT((keys.Update(pad::Right, 10.0f) == Events{KeyEvent{Keycode::Right, true, false}}));
+    // The delay timer starts at -1, so 296 ms needs 30 frames of 10 ms.
+    for (int i = 0; i < 29; ++i) EXPECT(keys.Update(pad::Right, 10.0f).empty());
+    EXPECT((keys.Update(pad::Right, 10.0f) == Events{KeyEvent{Keycode::Right, true, true}}));
+    for (int i = 0; i < 4; ++i) EXPECT(keys.Update(pad::Right, 10.0f).empty());
+    EXPECT((keys.Update(pad::Right, 10.0f) == Events{KeyEvent{Keycode::Right, true, true}}));
+
+    // Presses arrive one per frame; releases arrive together.
+    paf::KeyRepeat pair;
+    EXPECT(pair.Update(pad::Up | pad::Cross, 10.0f).size() == 1);
+    EXPECT(pair.Update(pad::Up | pad::Cross, 10.0f).size() == 1);
+    EXPECT(pair.Update(0, 10.0f).size() == 2);
+}
+
+void TestPaths() {
+    const platform::PathResolver paths("fw", "bin");
+    EXPECT(paths.Resource("/dev_flash/vsh/etc/version.txt") ==
+           std::filesystem::path("fw") / "vsh/etc/version.txt");
+    EXPECT(!paths.Resource("/dev_flash/../secret"));
+    EXPECT(!paths.Resource("/dev_flash//etc"));
+    EXPECT(!paths.Resource("/dev_flash/C:/x"));
+    EXPECT(!paths.Resource("/dev_hdd0/x"));
+    EXPECT(!paths.Module("/dev_flash/vsh/etc/version.txt"));
+}
+
+void TestDamagedRco() {
+    std::vector<std::uint8_t> bytes(0xA4, 0);
+    EXPECT(!paf::Rco::Parse(bytes));
+    bytes[0] = 'F', bytes[1] = 'R', bytes[2] = 'P', bytes[6] = 1, bytes[7] = 0x30;
+    EXPECT(!paf::Rco::Parse(bytes));
+    EXPECT(!paf::Rco::Parse({}));
+}
+
+void TestPlugin(const std::filesystem::path& program_folder) {
+    const platform::PathResolver paths("no-firmware", program_folder);
+    int stop_calls = 0;
+    {
+        paf::ModuleTable modules(paths);
+        paf::JobQueue jobs;
+        paf::ViewTable views(modules, paths, jobs);
+        const std::string module = "/dev_flash/vsh/module/test_plugin.sprx";
+
+        int loaded = 0;
+        bool finished = false;
+        views.Load({.name = "first", .module = module, .resource = {}}, [&](paf::View&) {
+            ++loaded;
+        });
+        views.Load({.name = "second", .module = module, .resource = {}}, [&](paf::View&) {
+            ++loaded;
+        });
+        views.Load({.name = "missing", .module = "/dev_flash/vsh/module/none.sprx", .resource = {}},
+                   [&](paf::View&) { ++loaded; });
+        jobs.Start({}, [&] { finished = true; });
+        for (int i = 0; i < 500 && !finished; ++i) {
+            jobs.Dispatch();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        EXPECT(finished);
+        EXPECT(loaded == 2);
+        EXPECT(paf::View::Find("missing") == nullptr);
+
+        paf::View* const first = paf::View::Find("first");
+        EXPECT(first != nullptr);
+        if (first) {
+            auto* test = static_cast<TestInterface*>(first->GetInterface(kTestInterface));
+            EXPECT(test != nullptr);
+            EXPECT(first->GetInterface(12345) == nullptr);
+            if (test) {
+                test->stop_calls = &stop_calls;
+                // Both views share one module, so its counters saw both.
+                EXPECT(test->init_calls() == 2);
+                EXPECT(test->start_calls() == 2);
+            }
+        }
+        views.Unload("first");
+        EXPECT(stop_calls == 1);
+        EXPECT(paf::View::Find("first") == nullptr);
+        EXPECT(paf::View::Find("second") != nullptr);
+    }
+    EXPECT(stop_calls == 2);
+}
+
+std::vector<std::uint8_t> ReadFile(const std::filesystem::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    const std::vector<char> bytes{std::istreambuf_iterator<char>(file), {}};
+    return {bytes.begin(), bytes.end()};
+}
+
+void TestFirmware(const std::filesystem::path& firmware) {
+    const auto etc = firmware / "vsh/etc";
+    for (const auto& [height, spacing] :
+         {std::pair{"1080", 200.0f}, {"720", 135.0f}, {"480", 80.0f}, {"272", 80.0f}}) {
+        const auto table = paf::LayoutTable::Load(
+            etc / (std::string("layout_grid_table_") + height + ".txt"),
+            etc / (std::string("layout_factor_table_") + height + ".txt"));
+        EXPECT(table.has_value());
+        if (!table) continue;
+        EXPECT(table->Factor(10) == spacing);
+        // The 272 file has a blank line at entry 2584, where the console stops.
+        const bool complete = table->Grid(2583) != 0.0f && table->Grid(4601) != 0.0f;
+        EXPECT(complete == (std::string_view(height) != "272"));
+    }
+
+    int files = 0;
+    int textures = 0;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(firmware)) {
+        if (entry.path().extension() != ".rco") continue;
+        ++files;
+        const auto rco = paf::Rco::Parse(ReadFile(entry.path()));
+        if (!rco) {
+            std::printf("%s: %s\n", entry.path().string().c_str(), rco.error().c_str());
+            ++g_failures;
+            continue;
+        }
+        for (const auto& node : rco->nodes()) {
+            if (node.type != paf::Rco::Texture) continue;
+            ++textures;
+            const auto data = rco->TextureData(node);
+            const bool known = data && data->size() > 4 &&
+                               ((*data)[0] == '.' || (*data)[0] == 0x89 || (*data)[0] == 0xFF);
+            if (!known) {
+                std::printf("%s: texture %s: %s\n", entry.path().string().c_str(),
+                            node.name.c_str(), data ? "unknown image" : data.error().c_str());
+                ++g_failures;
+            }
+        }
+    }
+    std::printf("firmware: %d resource files, %d textures\n", files, textures);
+    EXPECT(files == 122);
+    EXPECT(textures == 3174);
+
+    const auto xmb = paf::Rco::Parse(ReadFile(firmware / "vsh/resource/xmb_plugin_normal.rco"));
+    EXPECT(xmb.has_value());
+    if (!xmb) return;
+    const auto* menu = xmb->Find(paf::Rco::XMenu, "xmenu");
+    EXPECT(menu != nullptr);
+    if (!menu) return;
+    constexpr const char* lists[] = {"list_user", "list_sysconf", "list_photo", "list_music",
+                                     "list_video", "list_tv", "list_game", "list_network",
+                                     "list_psn", "list_friend"};
+    EXPECT(menu->children.size() == std::size(lists));
+    for (std::size_t i = 0; i < std::min(menu->children.size(), std::size(lists)); ++i) {
+        EXPECT(xmb->node(menu->children[i]).name == lists[i]);
+    }
+}
+
+}  // namespace
+
+// With a dev_flash folder, checks the readers against it. Otherwise runs the
+// tests that need no firmware.
+int main(int argc, char** argv) {
+    if (argc > 1) {
+        TestFirmware(argv[1]);
+    } else {
+        TestFrameClock();
+        TestNavigationCurve();
+        TestTimedCurves();
+        TestKeyRepeat();
+        TestPaths();
+        TestDamagedRco();
+        TestPlugin(std::filesystem::absolute(argv[0]).parent_path());
+    }
+    if (g_failures) {
+        std::printf("%d failure(s)\n", g_failures);
+        return 1;
+    }
+    std::printf("all tests passed\n");
+    return 0;
+}

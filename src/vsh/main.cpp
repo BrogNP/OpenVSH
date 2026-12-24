@@ -1,0 +1,120 @@
+#include "gfx/renderer.h"
+#include "paf/job.h"
+#include "paf/key_repeat.h"
+#include "paf/layout_table.h"
+#include "paf/log.h"
+#include "paf/module.h"
+#include "paf/timer.h"
+#include "paf/view.h"
+#include "platform/path_resolver.h"
+#include "platform/window.h"
+#include "vsh/startup.h"
+
+#include <charconv>
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+
+namespace {
+
+struct Options {
+    std::filesystem::path firmware;
+    int frames = 0;  // 0 runs until the window closes
+};
+
+constexpr const char* kUsage =
+    "usage: vsh --firmware <4.93 dev_flash folder> [--frames <count>]\n"
+    "OPENVSH_FIRMWARE is used when --firmware is not given.";
+
+Options ParseOptions(int argc, char** argv) {
+    Options options;
+    if (const char* folder = std::getenv("OPENVSH_FIRMWARE")) options.firmware = folder;
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view name = argv[i];
+        if ((name != "--firmware" && name != "--frames") || i + 1 == argc) {
+            throw std::runtime_error(kUsage);
+        }
+        const std::string_view value = argv[++i];
+        if (name == "--firmware") {
+            options.firmware = value;
+        } else if (const auto [end, error] =
+                       std::from_chars(value.data(), value.data() + value.size(), options.frames);
+                   error != std::errc{} || end != value.data() + value.size()) {
+            throw std::runtime_error(kUsage);
+        }
+    }
+    if (options.firmware.empty()) throw std::runtime_error(kUsage);
+    return options;
+}
+
+// Every address and constant in this project comes from 4.93.
+void CheckFirmware(const platform::PathResolver& resolver) {
+    const auto path = resolver.Resource("/dev_flash/vsh/etc/version.txt");
+    std::ifstream file(*path);
+    std::string line;
+    if (!std::getline(file, line)) throw std::runtime_error("cannot read " + path->string());
+    if (!line.starts_with("release:04.93")) {
+        throw std::runtime_error("firmware 4.93 is required, found \"" + line + "\"");
+    }
+}
+
+paf::LayoutTable LoadLayout(const platform::PathResolver& resolver, const std::string& height) {
+    const std::string base = "/dev_flash/vsh/etc/layout_";
+    auto table = paf::LayoutTable::Load(*resolver.Resource(base + "grid_table_" + height + ".txt"),
+                                        *resolver.Resource(base + "factor_table_" + height + ".txt"));
+    if (!table) throw std::runtime_error(table.error());
+    return std::move(*table);
+}
+
+int Run(const Options& options, const std::filesystem::path& program_folder) {
+    const platform::PathResolver resolver(options.firmware, program_folder);
+    CheckFirmware(resolver);
+    const paf::LayoutTable layout = LoadLayout(resolver, "1080");
+    paf::Log("layout 1080: category spacing {}", layout.Factor(10));
+
+    const auto window = platform::Window::Create("OpenVSH", {1920, 1080});
+    gfx::Renderer renderer(*window);
+
+    // Order matters: views use modules, and running jobs use both.
+    paf::ModuleTable modules(resolver);
+    paf::JobQueue jobs;
+    paf::ViewTable views(modules, resolver, jobs);
+    vsh::Startup startup(views, jobs);
+    startup.Begin();
+
+    paf::FrameClock clock;
+    paf::KeyRepeat keys;
+    auto previous = std::chrono::steady_clock::now();
+    for (int frame = 0; window->Pump() && (options.frames == 0 || frame < options.frames);
+         ++frame) {
+        const auto now = std::chrono::steady_clock::now();
+        clock.Update(std::chrono::duration_cast<std::chrono::microseconds>(now - previous));
+        previous = now;
+        const float ms = clock.GetFrameTime() * 1000.0f;
+
+        jobs.Dispatch();
+        for (const paf::KeyEvent& event : keys.Update(window->Buttons(), ms)) {
+            // PAF sends these to the focused widget, once widgets exist.
+            paf::Log("key {:#04x} {}{}", static_cast<unsigned>(event.code),
+                     event.pressed ? "down" : "up", event.repeat ? " (repeat)" : "");
+        }
+        if (!renderer.Frame()) std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    }
+    return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    try {
+        return Run(ParseOptions(argc, argv),
+                   std::filesystem::absolute(argv[0]).parent_path());
+    } catch (const std::exception& error) {
+        paf::Log("{}", error.what());
+        return 1;
+    }
+}

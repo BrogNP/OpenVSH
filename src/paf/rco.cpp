@@ -1,0 +1,166 @@
+#include "paf/rco.h"
+
+#include <zlib.h>
+
+#include <algorithm>
+#include <format>
+#include <stdexcept>
+
+namespace paf {
+namespace {
+
+using Bytes = std::span<const std::uint8_t>;
+
+constexpr std::uint32_t kNone = 0xFFFFFFFF;
+constexpr std::size_t kHeaderSize = 0xA4;
+constexpr std::size_t kNodeSize = 0x28;
+constexpr int kMaxDepth = 64;
+constexpr std::size_t kMaxInflated = 256u << 20;
+
+// Header word indices.
+enum HeaderField { Version = 1, Compression = 3, MainTable = 4, Labels = 16, Images = 32 };
+
+std::uint16_t Read16(Bytes data, std::size_t offset) {
+    if (offset > data.size() || data.size() - offset < 2) throw std::runtime_error("truncated");
+    return static_cast<std::uint16_t>(data[offset] << 8 | data[offset + 1]);
+}
+
+std::uint32_t Read32(Bytes data, std::size_t offset) {
+    return static_cast<std::uint32_t>(Read16(data, offset)) << 16 | Read16(data, offset + 2);
+}
+
+Bytes Slice(Bytes data, std::size_t offset, std::size_t size) {
+    if (offset > data.size() || data.size() - offset < size) {
+        throw std::runtime_error("data range outside file");
+    }
+    return data.subspan(offset, size);
+}
+
+std::vector<std::uint8_t> Inflate(Bytes packed, std::size_t size) {
+    if (size > kMaxInflated) throw std::runtime_error("unreasonable unpacked size");
+    std::vector<std::uint8_t> out(size);
+    uLongf written = static_cast<uLongf>(size);
+    if (uncompress(out.data(), &written, packed.data(), static_cast<uLong>(packed.size())) != Z_OK ||
+        written != size) {
+        throw std::runtime_error("zlib data is damaged");
+    }
+    return out;
+}
+
+struct TreeReader {
+    Bytes image;  // header plus unpacked tree; offsets in the header index this
+    std::size_t labels;
+    std::size_t label_size;
+    std::vector<Rco::Node>& nodes;
+
+    std::string Label(std::uint32_t offset) const {
+        if (offset == kNone) return {};
+        const Bytes table = Slice(image, labels, label_size);
+        if (offset >= table.size()) throw std::runtime_error("label outside table");
+        const auto begin = table.begin() + offset;
+        const auto end = std::find(begin, table.end(), std::uint8_t{0});
+        if (end == table.end()) throw std::runtime_error("unterminated label");
+        return {begin, end};
+    }
+
+    // `end` is where this node's subtree stops: the next sibling, or the
+    // parent's end for a last child.
+    std::uint32_t Read(std::size_t at, std::size_t end, int depth) {
+        if (depth > kMaxDepth) throw std::runtime_error("tree too deep");
+        if (at > end || end - at < kNodeSize) throw std::runtime_error("node outside tree");
+        const std::uint32_t child_count = Read32(image, at + 0x10);
+        const std::size_t first_child = at + Read32(image, at + 0x0C);
+        const std::size_t data_end = child_count ? first_child : end;
+        if (data_end < at + kNodeSize || data_end > end) throw std::runtime_error("bad node size");
+
+        const auto index = static_cast<std::uint32_t>(nodes.size());
+        const Bytes data = Slice(image, at + kNodeSize, data_end - at - kNodeSize);
+        nodes.push_back({Read16(image, at), Label(Read32(image, at + 4)),
+                         {data.begin(), data.end()}, {}});
+
+        std::size_t child = first_child;
+        for (std::uint32_t i = 0; i < child_count; ++i) {
+            const std::uint32_t step = Read32(image, child + 0x14);
+            const bool last = i + 1 == child_count;
+            if (last != (step == 0)) throw std::runtime_error("sibling count mismatch");
+            if (child - Read32(image, child + 0x1C) != at) throw std::runtime_error("bad parent");
+            const std::size_t child_end = last ? end : child + step;
+            if (child_end > end) throw std::runtime_error("sibling outside parent");
+            const std::uint32_t child_index = Read(child, child_end, depth + 1);
+            nodes[index].children.push_back(child_index);
+            child = child_end;
+        }
+        return index;
+    }
+};
+
+}  // namespace
+
+std::uint16_t Rco::Node::U16(std::size_t offset) const { return Read16(data, offset); }
+std::uint32_t Rco::Node::U32(std::size_t offset) const { return Read32(data, offset); }
+
+std::expected<Rco, std::string> Rco::Parse(std::span<const std::uint8_t> file) try {
+    constexpr std::uint8_t magic[4] = {'F', 'R', 'P', 0};
+    if (file.size() < kHeaderSize || !std::equal(magic, magic + 4, file.begin())) {
+        return std::unexpected("not a PS3 RCO file");
+    }
+    const auto field = [&](std::size_t index) { return Read32(file, index * 4); };
+    if (field(Version) != 0x130) {
+        return std::unexpected(std::format("unsupported RCO version {:#x}", field(Version)));
+    }
+
+    std::vector<std::uint8_t> image(file.begin(), file.begin() + kHeaderSize);
+    switch (field(Compression)) {
+        case 0x00: image.assign(file.begin(), file.end()); break;
+        case 0x10: {
+            const auto tree = Inflate(Slice(file, kHeaderSize + 12, Read32(file, kHeaderSize)),
+                                      Read32(file, kHeaderSize + 4));
+            image.insert(image.end(), tree.begin(), tree.end());
+            break;
+        }
+        default:
+            return std::unexpected(
+                std::format("unsupported RCO compression {:#x}", field(Compression)));
+    }
+
+    // The tree ends where the first pointer or string table begins.
+    const std::size_t root = field(MainTable);
+    std::size_t end = image.size();
+    for (std::size_t i = Labels; i < Images; i += 2) {
+        if (field(i) != kNone && field(i) > root) end = std::min<std::size_t>(end, field(i));
+    }
+
+    Rco rco;
+    TreeReader{image, field(Labels), field(Labels + 1), rco.nodes_}.Read(root, end, 0);
+    if (field(Images) != kNone) {
+        const Bytes images = Slice(file, field(Images), field(Images + 1));
+        rco.images_.assign(images.begin(), images.end());
+    }
+    return rco;
+} catch (const std::exception& error) {
+    return std::unexpected(std::string(error.what()));
+}
+
+const Rco::Node* Rco::Find(std::uint16_t type, std::string_view name) const {
+    const auto found = std::ranges::find_if(nodes_, [&](const Node& node) {
+        return node.type == type && (name.empty() || node.name == name);
+    });
+    return found == nodes_.end() ? nullptr : &*found;
+}
+
+std::expected<std::vector<std::uint8_t>, std::string> Rco::TextureData(const Node& texture) const
+    try {
+    if (texture.type != Texture) return std::unexpected("not a texture node");
+    // Format, compression, packed size, offset, count, then the unpacked size
+    // when compressed. Bit 0x100 of compression is set on some entries; its
+    // meaning is unknown and it does not affect decoding.
+    const unsigned compression = texture.U16(2) & 0xFF;
+    const Bytes packed = Slice(images_, texture.U32(8), texture.U32(4));
+    if (compression == 0) return std::vector<std::uint8_t>(packed.begin(), packed.end());
+    if (compression == 1) return Inflate(packed, texture.U32(16));
+    return std::unexpected(std::format("unsupported texture compression {}", compression));
+} catch (const std::exception& error) {
+    return std::unexpected(std::string(error.what()));
+}
+
+}  // namespace paf

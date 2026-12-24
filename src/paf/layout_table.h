@@ -1,0 +1,33 @@
+#pragma once
+
+#include "paf/export.h"
+
+#include <expected>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace paf {
+
+// The spacing tables in /dev_flash/vsh/etc. One pair exists per resolution.
+// vsh.elf: LoadAll 0xBC0F8, getters 0x33FBB8 (grid) and 0x33FBF4 (factor).
+class PAF_API LayoutTable {
+public:
+    static constexpr std::size_t kGridCount = 0x11FA;
+    static constexpr std::size_t kFactorCount = 0x8F;
+
+    static std::expected<LayoutTable, std::string> Load(const std::filesystem::path& grid,
+                                                        const std::filesystem::path& factor);
+
+    // Out-of-range indices return 0, as on the console.
+    float Grid(std::size_t index) const { return index < grid_.size() ? grid_[index] : 0.0f; }
+    float Factor(std::size_t index) const {
+        return index < factor_.size() ? factor_[index] : 0.0f;
+    }
+
+private:
+    std::vector<float> grid_;
+    std::vector<float> factor_;
+};
+
+}  // namespace paf

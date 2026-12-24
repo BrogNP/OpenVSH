@@ -1,5 +1,5 @@
 # The tests are an exporting executable, like vsh, so they load a real plugin.
-add_executable(vsh_tests tests.cpp)
+add_executable(vsh_tests tests.cpp ../src/custom_render_plugin/icon_settings.cpp)
 target_link_libraries(vsh_tests PRIVATE vsh_core)
 set_target_properties(vsh_tests PROPERTIES ENABLE_EXPORTS ON)
 openvsh_warnings(vsh_tests)

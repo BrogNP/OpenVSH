@@ -1,4 +1,5 @@
 #include "gfx/renderer.h"
+#include "paf/custom_render.h"
 #include "paf/job.h"
 #include "paf/key_repeat.h"
 #include "paf/layout_table.h"
@@ -78,7 +79,7 @@ paf::LayoutTable LoadLayout(const platform::PathResolver& resolver, const std::s
     return std::move(*table);
 }
 
-// Boxes for the category bar, until custom_render_plugin draws the real icons.
+// Boxes where the category icons belong.
 std::vector<gfx::Marker> LayoutMarkers() {
     std::vector<gfx::Marker> markers;
     const paf::View* const view = paf::View::Find("xmb_plugin");
@@ -96,6 +97,7 @@ std::vector<gfx::Marker> LayoutMarkers() {
 int Run(const Options& options, const std::filesystem::path& program_folder) {
     const platform::PathResolver resolver(options.firmware, program_folder);
     CheckFirmware(resolver);
+    platform::PathResolver::SetCurrent(&resolver);
     const paf::LayoutTable layout = LoadLayout(resolver, "1080");
     paf::LayoutTable::SetCurrent(&layout);
 
@@ -128,7 +130,12 @@ int Run(const Options& options, const std::filesystem::path& program_folder) {
         views.Update(clock);
         const auto markers =
             options.show_layout ? LayoutMarkers() : std::vector<gfx::Marker>{};
-        if (!renderer.Frame(markers)) std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        gfx::DrawList draws;
+        const platform::Extent output = window->size();
+        paf::DrawContext context{draws, output.width, output.height};
+        if (const paf::CustomRender render = paf::GetCustomRender()) render(context);
+        views.Draw(context);
+        if (!renderer.Frame(markers, draws)) std::this_thread::sleep_for(std::chrono::milliseconds(16));
     }
     return 0;
 }

@@ -2,9 +2,13 @@
 
 #include "paf/export.h"
 
+#include <cstdint>
+#include <expected>
 #include <filesystem>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace platform {
 
@@ -18,6 +22,13 @@ public:
 
     // A read-only firmware file. Empty if the path is not under /dev_flash.
     std::optional<std::filesystem::path> Resource(std::string_view path) const;
+
+    // The whole of a firmware file, or why it could not be read.
+    std::expected<std::vector<std::uint8_t>, std::string> Read(std::string_view path) const;
+
+    // The resolver plugins use, or null. Set once at startup; it must outlive them.
+    static const PathResolver* Current();
+    static void SetCurrent(const PathResolver* resolver);
 
     // The native library that stands in for a firmware .sprx.
     std::optional<std::filesystem::path> Module(std::string_view path) const;

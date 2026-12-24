@@ -1,5 +1,7 @@
 #include "test_plugin.h"
 
+#include "custom_render_plugin/icon_settings.h"
+#include "cxml/qrc.h"
 #include "paf/job.h"
 #include "paf/key_repeat.h"
 #include "paf/layout_table.h"
@@ -121,6 +123,43 @@ void TestDamagedRco() {
     EXPECT(!paf::Rco::Parse({}));
 }
 
+void TestDayPhases() {
+    using custom_render::PhaseAt;
+    const auto is = [](float hour, std::string_view from, std::string_view to, float blend) {
+        const auto phase = PhaseAt(hour / 24.0f);
+        return phase.from == from && phase.to == to && Near(phase.blend, blend, 1e-3f);
+    };
+    EXPECT(is(0.0f, "override/night", "override/night", 0.0f));
+    EXPECT(is(3.0f, "override/night", "override/yoake", 0.5f));
+    EXPECT(is(9.0f, "override/yoake", "override/day", 0.5f));
+    EXPECT(is(12.0f, "override/day", "override/day", 0.5f));
+    EXPECT(is(21.0f, "override/higure", "override/night", 0.5f));
+    EXPECT(PhaseAt(1.0f).to == "override/night");
+
+    // Each month starts on the centre of its own row.
+    EXPECT(Near(custom_render::TimeColourAt(0.5f, 1, 1).v * 12.0f - 0.5f, 0.0f));
+    EXPECT(Near(custom_render::TimeColourAt(0.5f, 12, 1).v * 12.0f - 0.5f, 11.0f, 1e-3f));
+    EXPECT(custom_render::TimeColourAt(0.0f, 2, 29).v == custom_render::TimeColourAt(0.0f, 2, 28).v);
+}
+
+void TestIconSettings() {
+    using custom_render::Setting;
+    const auto apply = [](custom_render::IconSettings& settings, std::string_view text) {
+        return settings
+            .Apply({reinterpret_cast<const std::uint8_t*>(text.data()), text.size()})
+            .has_value();
+    };
+    custom_render::IconSettings a, b;
+    EXPECT(apply(a, "#MNU_1.0\r\nGLASS:float:2\r\nLIT1 ANG X:float:-32.5\r\n\r\n"));
+    EXPECT(a[Setting::Glass] == 2.0f && a[Setting::Lit1AngX] == -32.5f);
+    EXPECT(apply(b, "#MNU_1.0\nGLASS:float:4"));
+    EXPECT(custom_render::IconSettings::Blend(a, b, 0.25f)[Setting::Glass] == 2.5f);
+    EXPECT(!apply(a, "GLASS:float:2"));
+    EXPECT(!apply(a, "#MNU_1.0\nGLASS"));
+    EXPECT(!apply(a, "#MNU_1.0\nGLASS:float:x"));
+    EXPECT(!apply(a, "#MNU_1.0\nUNKNOWN:float:1"));
+}
+
 void TestPlugin(const std::filesystem::path& program_folder) {
     const platform::PathResolver paths("no-firmware", program_folder);
     int stop_calls = 0;
@@ -228,6 +267,40 @@ void TestBar(const paf::Rco& rco, const paf::Rco::Node& node, const paf::LayoutT
     EXPECT(at(0, -395.0f) && at(1, -185.0f) && at(2, 15.0f) && at(9, 1415.0f));
 }
 
+void TestQrc(const std::filesystem::path& firmware) {
+    const auto folder = firmware / "vsh/resource/qgl";
+    for (const auto& entry : std::filesystem::directory_iterator(folder)) {
+        if (entry.path().extension() != ".qrc") continue;
+        const auto qrc = cxml::Qrc::Parse(ReadFile(entry.path()));
+        if (!qrc) std::printf("%s: %s\n", entry.path().string().c_str(), qrc.error().c_str());
+        EXPECT(qrc && qrc->size() > 0);
+    }
+    const auto file = ReadFile(folder / "icontex.qrc");
+    const auto icons = cxml::Qrc::Parse(file);
+    EXPECT(icons && icons->size() == 71);
+    if (icons) {
+        for (int i = 1; i <= 70; ++i) {
+            const auto* icon = icons->Find(std::to_string(i) + "n");
+            EXPECT(icon && icon->size() == 87508);
+        }
+    }
+    // Damage must be reported, never crash.
+    for (std::size_t size = 0; size < 64; ++size) {
+        EXPECT(!cxml::Qrc::Parse(std::span(file).first(size)));
+    }
+    EXPECT(!cxml::Qrc::Parse(std::span(file).first(file.size() / 2)));
+
+    const auto shared = cxml::Qrc::Parse(ReadFile(folder / "icons.qrc"));
+    EXPECT(shared.has_value());
+    if (!shared) return;
+    for (const char* set : {"night", "yoake", "day", "higure"}) {
+        const auto* menu = shared->Find(std::string("override/") + set + "/ICONS.mnu");
+        custom_render::IconSettings settings;
+        EXPECT(menu && settings.Apply(*menu));
+        EXPECT(Near(settings[custom_render::Setting::Expose], 1.1574f));
+    }
+}
+
 void TestFirmware(const std::filesystem::path& firmware) {
     const auto etc = firmware / "vsh/etc";
     for (const auto& [height, spacing] :
@@ -290,6 +363,7 @@ void TestFirmware(const std::filesystem::path& firmware) {
     EXPECT(widgets > 0);
     EXPECT(files == 122);
     EXPECT(textures == 3174);
+    TestQrc(firmware);
 
     const auto xmb = paf::Rco::Parse(ReadFile(firmware / "vsh/resource/xmb_plugin_normal.rco"));
     EXPECT(xmb.has_value());
@@ -324,6 +398,8 @@ int main(int argc, char** argv) {
         TestKeyRepeat();
         TestPaths();
         TestDamagedRco();
+        TestDayPhases();
+        TestIconSettings();
         TestPlugin(std::filesystem::absolute(argv[0]).parent_path());
     }
     if (g_failures) {

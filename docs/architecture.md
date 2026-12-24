@@ -43,6 +43,8 @@ In CMake, `vsh` sets `ENABLE_EXPORTS` and each plugin is a `MODULE` library link
 | Folder | Contents |
 |---|---|
 | `src/paf` | PAF: modules, views, jobs, RCO files, timers, key repeat, layout tables, widgets |
+| `src/cxml` | QRC archives |
+| `src/custom_render_plugin` | `custom_render_plugin.sprx`: the category icons and their shaders |
 | `src/xmb_plugin` | `xmb_plugin.sprx`: the category bar |
 | `src/vsh` | Startup sequence and frame loop |
 | `src/gfx` | Vulkan |
@@ -54,7 +56,7 @@ A new plugin is one `openvsh_add_sprx(name sources...)` call in CMake. It is bui
 ## First modules
 
 1. `vsh`: path resolver, module and view loader, RCO reader, the PAF widgets the XMB uses, and the frame loop.
-2. `custom_render_plugin`: the background.
+2. `custom_render_plugin`: icons and the background.
 3. `xmb_plugin`: categories, selection and movement.
 4. `basic_plugins`: only the `system_plugin` functions called during startup.
 5. `explore_plugin` and its category modules: real category contents.

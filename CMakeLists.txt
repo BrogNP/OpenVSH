@@ -26,6 +26,16 @@ FetchContent_MakeAvailable(zlib vulkan_headers)
 FetchContent_Declare(volk
     GIT_REPOSITORY https://github.com/zeux/volk.git
     GIT_TAG 1.3.295 GIT_SHALLOW ON EXCLUDE_FROM_ALL)
+# Only its command-line compiler is used, at build time.
+set(ENABLE_OPT OFF CACHE BOOL "" FORCE)
+set(ENABLE_HLSL OFF CACHE BOOL "" FORCE)
+set(GLSLANG_TESTS OFF CACHE BOOL "" FORCE)
+set(GLSLANG_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+set(BUILD_EXTERNAL OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(glslang
+    GIT_REPOSITORY https://github.com/KhronosGroup/glslang.git
+    GIT_TAG 14.3.0 GIT_SHALLOW ON EXCLUDE_FROM_ALL)
+FetchContent_MakeAvailable(glslang)
 set(VOLK_PULL_IN_VULKAN OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(volk)
 target_link_libraries(volk PUBLIC Vulkan::Headers)
@@ -42,6 +52,8 @@ endfunction()
 
 # Shared by vsh and the tests. Plugins never link this; they import from vsh.
 add_library(vsh_core OBJECT
+    src/cxml/qrc.cpp
+    src/paf/custom_render.cpp
     src/paf/job.cpp
     src/paf/key_repeat.cpp
     src/paf/layout_table.cpp
@@ -85,7 +97,33 @@ function(openvsh_add_sprx name)
     openvsh_warnings(${name})
 endfunction()
 
+# Compiles icon.frag to icon_frag.h, which holds the SPIR-V as `icon_frag`.
+function(openvsh_add_shaders target)
+    set(out ${CMAKE_CURRENT_BINARY_DIR}/shaders/${target})
+    foreach(source ${ARGN})
+        get_filename_component(name ${source} NAME)
+        get_filename_component(folder ${source} DIRECTORY)
+        file(GLOB includes CONFIGURE_DEPENDS ${folder}/*.glsl)
+        string(REPLACE "." "_" name ${name})
+        add_custom_command(OUTPUT ${out}/${name}.h
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${out}
+            COMMAND glslang-standalone --quiet --target-env vulkan1.3
+                --vn ${name} -o ${out}/${name}.h ${CMAKE_CURRENT_SOURCE_DIR}/${source}
+            DEPENDS glslang-standalone ${source} ${includes}
+            VERBATIM)
+        target_sources(${target} PRIVATE ${out}/${name}.h)
+    endforeach()
+    target_include_directories(${target} PRIVATE ${out})
+endfunction()
+
 openvsh_add_sprx(xmb_plugin src/xmb_plugin/xmb_plugin.cpp)
+openvsh_add_sprx(custom_render_plugin
+    src/custom_render_plugin/custom_render_plugin.cpp
+    src/custom_render_plugin/icon_renderer.cpp
+    src/custom_render_plugin/icon_settings.cpp)
+openvsh_add_shaders(custom_render_plugin
+    src/custom_render_plugin/shaders/icon.vert
+    src/custom_render_plugin/shaders/icon.frag)
 
 enable_testing()
 add_subdirectory(tests)

@@ -24,7 +24,7 @@ PhXmBar::PhXmBar(const Rco& rco, const Rco::Node& node, const LayoutTable& table
         const Rco::Node& list = rco.node(child);
         if (list.type != Rco::XList) continue;
         const float x = spacing_ * static_cast<float>(lists_.size());
-        lists_.push_back({list.name, {}});
+        lists_.push_back({list.name, {}, nullptr});
         lists_.back().position.Set({lists_.size() == 1 ? x : x + gap_right_, 0.0f, 0.0f});
     }
 }
@@ -63,6 +63,17 @@ void PhXmBar::Scroll(int step, float duration_ms, const FrameClock& clock) {
 void PhXmBar::Update(const FrameClock& clock) {
     origin_.Update(clock);
     for (List& list : lists_) list.position.Update(clock);
+}
+
+void PhXmBar::SetIcon(int index, std::unique_ptr<CustomDraw> icon) {
+    lists_[index].icon = std::move(icon);
+}
+
+void PhXmBar::Draw(DrawContext& context) const {
+    for (int i = 0; i < count(); ++i) {
+        // The firmware passes the list's own opacity, which nothing changes yet.
+        if (lists_[i].icon) lists_[i].icon->Draw(context, IconPosition(i), icon_size_, 1.0f);
+    }
 }
 
 Vec3 PhXmBar::IconPosition(int index) const {

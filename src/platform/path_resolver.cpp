@@ -1,6 +1,8 @@
 #include "platform/path_resolver.h"
 
 #include <algorithm>
+#include <fstream>
+#include <iterator>
 
 namespace platform {
 namespace {
@@ -28,6 +30,22 @@ std::optional<std::filesystem::path> PathResolver::Resource(std::string_view pat
     if (!relative) return std::nullopt;
     return firmware_ / *relative;
 }
+
+std::expected<std::vector<std::uint8_t>, std::string> PathResolver::Read(
+    std::string_view path) const {
+    const auto native = Resource(path);
+    if (!native) return std::unexpected("not a firmware path");
+    std::ifstream file(*native, std::ios::binary);
+    if (!file) return std::unexpected("cannot open " + native->string());
+    return std::vector<std::uint8_t>{std::istreambuf_iterator<char>(file), {}};
+}
+
+namespace {
+const PathResolver* g_current = nullptr;
+}
+
+const PathResolver* PathResolver::Current() { return g_current; }
+void PathResolver::SetCurrent(const PathResolver* resolver) { g_current = resolver; }
 
 std::optional<std::filesystem::path> PathResolver::Module(std::string_view path) const {
     auto relative = FlashRelative(path);

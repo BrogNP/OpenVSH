@@ -6,8 +6,6 @@
 #include "platform/path_resolver.h"
 
 #include <algorithm>
-#include <fstream>
-#include <iterator>
 #include <stdexcept>
 
 namespace paf {
@@ -17,12 +15,9 @@ ViewTable* g_views = nullptr;  // the firmware keeps this at 0x73191C
 
 std::expected<Rco, std::string> LoadResource(const platform::PathResolver& resolver,
                                              std::string_view path) {
-    const auto native = resolver.Resource(path);
-    if (!native) return std::unexpected("not a firmware path");
-    std::ifstream file(*native, std::ios::binary);
-    if (!file) return std::unexpected("cannot open " + native->string());
-    const std::vector<char> bytes{std::istreambuf_iterator<char>(file), {}};
-    return Rco::Parse({reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()});
+    const auto bytes = resolver.Read(path);
+    if (!bytes) return std::unexpected(bytes.error());
+    return Rco::Parse(*bytes);
 }
 
 }  // namespace
@@ -138,6 +133,14 @@ void ViewTable::Update(const FrameClock& clock) {
     for (const auto& view : views_) {
         for (const auto& page : view->pages_) {
             for (const auto& widget : page.widgets) widget->Update(clock);
+        }
+    }
+}
+
+void ViewTable::Draw(DrawContext& context) const {
+    for (const auto& view : views_) {
+        for (const auto& page : view->pages_) {
+            for (const auto& widget : page.widgets) widget->Draw(context);
         }
     }
 }

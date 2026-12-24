@@ -1,5 +1,6 @@
 #pragma once
 
+#include "paf/custom_render.h"
 #include "paf/export.h"
 #include "paf/key_repeat.h"
 #include "paf/layout_table.h"
@@ -69,6 +70,7 @@ public:
 
     virtual void OnKeycode(const KeyEvent&, const FrameClock&) {}
     virtual void Update(const FrameClock&) {}
+    virtual void Draw(DrawContext&) const {}
 
     // The one widget that receives keys, or null.
     static PhWidget* Focused();

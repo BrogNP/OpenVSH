@@ -57,8 +57,4 @@ The focused row stays at y = 0. Rows are recycled as the list scrolls.
 
 ## Category icons
 
-Only the PSN icon is a bitmap in `xmb_plugin_normal.rco`. `custom_render_plugin` names the others (`icon_user`, `icon_photo` and so on) and loads `/dev_flash/vsh/resource/qgl/icontex.qrc`. `icons.qrc`, which `qglbase` names, holds settings for refraction, lighting and shadow, with separate sets for day, night, boot and music, plus compiled shaders. **[I]** The default icons are therefore lit, refractive surfaces drawn from those textures. The drawing code has not been traced.
-
-## Next step
-
-Trace how `custom_render_plugin` draws an icon, then port it. That needs a shader compiler in the build and a decoder for the textures in `icontex.qrc`.
+Drawn by `custom_render_plugin`: see [icons.md](icons.md).

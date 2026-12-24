@@ -86,6 +86,7 @@ public:
     void Load(ViewParam param, std::function<void(View&)> loaded = {});
     void Unload(std::string_view name);
     void Update(const FrameClock& clock);  // advances every open widget
+    void Draw(DrawContext& context) const;
 
 private:
     friend class View;

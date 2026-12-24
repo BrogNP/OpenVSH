@@ -4,7 +4,7 @@ OpenVSH aims to reproduce the everyday operation of the PS3 shell as closely as 
 
 ## Build and run
 
-You need Windows, Visual Studio with C++, CMake 3.25 or newer, a GPU with Vulkan 1.3, and your own 4.93 `dev_flash` folder. The first configure downloads zlib, volk and the Vulkan headers.
+You need Windows, Visual Studio with C++, CMake 3.25 or newer, a GPU with Vulkan 1.3, and your own 4.93 `dev_flash` folder. The first configure downloads zlib, volk, glslang and the Vulkan headers.
 
 ```
 cmake -S . -B build -DOPENVSH_FIRMWARE_DIR=<dev_flash folder>
@@ -13,7 +13,7 @@ ctest --test-dir build -C Debug -j 2
 build\Debug\vsh.exe --firmware <dev_flash folder>
 ```
 
-`vsh.exe` runs the startup sequence and loads `xmb_plugin`, whose category bar follows left and right. Nothing draws the icons yet, so the window is black unless you add `--show-layout`, which draws a box where each icon belongs. The other plugins do not exist yet and are reported as missing.
+`vsh.exe` runs the startup sequence and loads `xmb_plugin`, whose category bar follows left and right, and `custom_render_plugin`, which draws the category icons with a port of the console's glass shader. They look dark because they tint what is behind them, and the wave does not exist yet. `--show-layout` draws a box where each icon belongs. The other plugins do not exist yet and are reported as missing.
 
 ## Follow the entry point
 

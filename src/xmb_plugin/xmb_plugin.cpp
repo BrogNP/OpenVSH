@@ -1,6 +1,8 @@
 // xmb_plugin.sprx: owns the XMB page. Only the category bar exists so far.
 #include "custom_render_plugin/interface.h"
+#include "gfx/renderer.h"
 #include "paf/export.h"
+#include "paf/font.h"
 #include "paf/log.h"
 #include "paf/view.h"
 #include "paf/xm_bar.h"
@@ -8,28 +10,94 @@
 
 #include <algorithm>
 #include <iterator>
+#include <string_view>
 
 namespace {
 
 paf::View* g_view = nullptr;
 
-// Icon numbers in list order. Table 0x1A0F8, used by 0x6F6C. PSN has none: its
-// icon is the bitmap tex_psn, which nothing can draw yet.
-constexpr int kIcons[] = {1, 2, 3, 4, 5, 35, 6, 7, 0, 8};
+// In category order. Names 0x1A814, icon numbers 0x1A0F8, bitmaps 0x1A6F4 and
+// strings 0x1A6CC.
+struct Category {
+    std::string_view list;
+    int icon;             // of custom_render_plugin, or 0
+    const char* texture;  // in the resource, or null
+    const char* text;     // in explore_plugin's resource
+};
+constexpr Category kCategories[] = {
+    {"list_user", 1, nullptr, "msg_user"},
+    {"list_sysconf", 2, nullptr, "msg_setting"},
+    {"list_photo", 3, nullptr, "msg_photo"},
+    {"list_music", 4, nullptr, "msg_music"},
+    {"list_video", 5, nullptr, "msg_video"},
+    {"list_tv", 35, nullptr, "msg_tv_video_service"},
+    {"list_game", 6, nullptr, "msg_game"},
+    {"list_network", 7, nullptr, "msg_net"},
+    {"list_psn", 0, "tex_psn", "msg_psn"},
+    {"list_friend", 8, nullptr, "msg_friend"},
+};
 
+// 0x9320. The TV category only stays if a user has turned it on (user setting
+// 0x8D, bits 0x108) or the hard disk holds TV or video apps (0x8210). There are
+// no users or hard disk contents yet, so neither can be true.
+void RemoveCategories(paf::PhXmBar& bar) {
+    for (int i = bar.count(); i-- > 0;) {
+        if (bar.list_name(i) == "list_tv") bar.DeleteList(i);
+    }
+}
+
+// 0x6F6C and 0x705C.
 void SetIcons(paf::PhXmBar& bar) {
     const paf::View* const view = paf::View::Find("custom_render_plugin");
     const auto* render = view ? static_cast<const custom_render::Interface*>(
                                     view->GetInterface(custom_render::kInterface))
                               : nullptr;
-    if (!render) {
-        paf::Log("xmb_plugin: custom_render_plugin is not available, so there are no icons");
-        return;
-    }
-    for (int i = 0; i < std::min(bar.count(), static_cast<int>(std::size(kIcons))); ++i) {
-        if (kIcons[i] == 0 || !render->set_icon(bar, i, kIcons[i])) {
+    if (!render) paf::Log("xmb_plugin: custom_render_plugin is not available");
+    for (int i = 0; i < bar.count(); ++i) {
+        const auto category = std::ranges::find(kCategories, bar.list_name(i), &Category::list);
+        if (category == std::end(kCategories)) continue;
+        if (category->texture) {
+            const auto image = g_view->GetTexture(category->texture);
+            if (!image) {
+                paf::Log("xmb_plugin: {}", image.error());
+            } else if (gfx::Renderer* const renderer = gfx::Renderer::Current()) {
+                bar.SetTexture(i, renderer->CreateTexture(image->width, image->height,
+                                                          image->levels, image->pixels));
+            }
+        } else if (render && !render->set_icon(bar, i, category->icon)) {
             paf::Log("xmb_plugin: no icon for {}", bar.list_name(i));
         }
+    }
+}
+
+paf::PhXmBar* Bar() {
+    return g_view ? dynamic_cast<paf::PhXmBar*>(g_view->FindWidget("xmenu")) : nullptr;
+}
+
+// 0x6DD4 and 0x4710.
+void SetLabels(paf::View& explore) {
+    paf::PhXmBar* const bar = Bar();
+    paf::PhFont* const font = paf::PhFont::Current();
+    gfx::Renderer* const renderer = gfx::Renderer::Current();
+    if (!bar || !font || !renderer) return;
+    for (int i = 0; i < bar->count(); ++i) {
+        const auto category = std::ranges::find(kCategories, bar->list_name(i), &Category::list);
+        if (category == std::end(kCategories)) continue;
+        const auto text = explore.GetString(category->text);
+        if (!text) {
+            paf::Log("xmb_plugin: {}", text.error());
+            continue;
+        }
+        const auto drawn = font->DrawLine(*text, bar->label_size());
+        if (!drawn) {
+            paf::Log("xmb_plugin: {}: {}", category->text, drawn.error());
+            continue;
+        }
+        const gfx::Image& image = drawn->image;
+        bar->SetLabel(i, {renderer->CreateTexture(image.width, image.height, image.levels,
+                                                  image.pixels),
+                          drawn->centre,
+                          {static_cast<float>(image.width), static_cast<float>(image.height), 0.0f}});
     }
 }
 
@@ -40,15 +108,22 @@ void Show(int mode) {
         return;
     }
     if (!g_view->PageOpen("page_xmb")) return;
-    auto* bar = dynamic_cast<paf::PhXmBar*>(g_view->FindWidget("xmenu"));
+    paf::PhXmBar* const bar = Bar();
     if (!bar) return;
+    RemoveCategories(*bar);
     SetIcons(*bar);
     bar->on_cursor_move = [bar](int now, int before) {
         paf::Log("xmb_plugin: {} -> {}", bar->list_name(before), bar->list_name(now));
     };
-    // The firmware then jumps to a starting category (0x6A8C). How it chooses
-    // one is not traced, so this stays on the first.
+    // The firmware then selects the last used category. On a first start that is
+    // number 0, Users (0x603C), which is where the bar begins.
     bar->SetFocus();
+    // The firmware loads explore_plugin.sprx with this view. We have not written
+    // it, so the view only holds the resource.
+    paf::View::Load({.name = "explore_plugin",
+                     .module = {},
+                     .resource = "/dev_flash/vsh/resource/explore_plugin_full.rco"},
+                    SetLabels);
 }
 
 vsh::XmbInterface g_xmb{.show = Show};

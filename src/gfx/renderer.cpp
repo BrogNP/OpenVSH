@@ -1,5 +1,8 @@
 #include "gfx/renderer.h"
 
+#include "sprite_frag.h"
+#include "sprite_vert.h"
+
 #include "paf/log.h"
 
 #define WIN32_LEAN_AND_MEAN
@@ -77,6 +80,7 @@ struct Renderer::Impl {
     VkPipelineLayout pipeline_layout = VK_NULL_HANDLE;
     std::vector<Texture> textures;
     std::vector<VkPipeline> pipelines;
+    PipelineId sprite{};
     bool stale = true;
 
     explicit Impl(platform::Window& w) : window(w) {}
@@ -798,6 +802,7 @@ struct Renderer::Impl {
 
 Renderer::Renderer(platform::Window& window) : impl_(std::make_unique<Impl>(window)) {
     impl_->Initialise();
+    impl_->sprite = impl_->CreatePipeline(sprite_vert, sprite_frag);
     g_current = this;
 }
 Renderer::~Renderer() { g_current = nullptr; }
@@ -812,6 +817,8 @@ PipelineId Renderer::CreatePipeline(std::span<const std::uint32_t> vertex,
                                     std::span<const std::uint32_t> fragment) {
     return impl_->CreatePipeline(vertex, fragment);
 }
+
+PipelineId Renderer::SpritePipeline() const { return impl_->sprite; }
 
 bool Renderer::Frame(std::span<const Marker> markers, const DrawList& draws) {
     return impl_->DrawFrame(markers, draws);

@@ -13,6 +13,7 @@
 #include <format>
 #include <numbers>
 #include <stdexcept>
+#include <vector>
 
 namespace custom_render {
 namespace {
@@ -226,7 +227,7 @@ void IconRenderer::Draw(paf::DrawContext& context, int number, const paf::Vec3& 
     const float turn = static_cast<float>(frame_) * 2.0f * kPi / 700.0f;
     const float scale = size.x * 1.05f;  // 0x91E5C
     const float refraction = s(Setting::RefrScl);
-    // paf::PhCamera sits 2.5 screen heights back (0x3A2270).
+    // Every paf::PhCamera sits 2.5 screen heights back (0x3A2270).
     constexpr float kScreenWidth = 1920.0f, kScreenHeight = 1080.0f;
     constexpr float kCameraDistance = kScreenHeight * 2.5f;
     // The firmware picks the bias, and a supersampled shader at 720 lines and

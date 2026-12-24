@@ -3,6 +3,7 @@
 #include "gfx/draw_list.h"
 #include "paf/export.h"
 
+#include <array>
 #include <cstdint>
 
 namespace paf {
@@ -12,7 +13,13 @@ struct Vec3;
 struct DrawContext {
     gfx::DrawList& list;
     std::uint32_t width, height;  // of the output, in pixels
+    gfx::PipelineId sprite;       // see gfx::Renderer::SpritePipeline
 };
+
+// A textured rectangle in layout space, tinted by an RGBA colour.
+// vsh.elf: paf::PhSPrim::Render 0x36F2B8.
+PAF_API void DrawSprite(DrawContext& context, gfx::TextureId texture, const Vec3& centre,
+                        const Vec3& size, const std::array<float, 4>& colour);
 
 // Content a plugin draws in place of a widget's own image. The firmware keeps
 // it at widget +0x3C. The widget owns it, so the plugin that made it must

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "custom_render_plugin/icon_settings.h"
+#include "gfx/image.h"
 #include "gfx/renderer.h"
 #include "paf/custom_render.h"
 #include "paf/widget.h"
@@ -9,15 +10,10 @@
 #include <expected>
 #include <map>
 #include <string>
-#include <vector>
 
 namespace custom_render {
 
-// A tightly packed BGRA image and its smaller copies.
-struct Image {
-    std::uint32_t width = 0, height = 0, levels = 0;
-    std::vector<std::uint8_t> pixels;
-};
+using gfx::Image;
 
 // Everything the icon renderer reads from the firmware.
 struct IconAssets {

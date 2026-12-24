@@ -36,6 +36,9 @@ public:
     PipelineId CreatePipeline(std::span<const std::uint32_t> vertex,
                               std::span<const std::uint32_t> fragment);
 
+    // Draws the first texture in a rectangle: see paf::DrawSprite.
+    PipelineId SpritePipeline() const;
+
     // Draws and presents one frame, waiting for vertical sync. False if there
     // was nothing to present, for example while minimised.
     bool Frame(std::span<const Marker> markers = {}, const DrawList& draws = {});

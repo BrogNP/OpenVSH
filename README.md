@@ -4,16 +4,18 @@ OpenVSH aims to reproduce the everyday operation of the PS3 shell as closely as 
 
 ## Build and run
 
-You need Windows, Visual Studio with C++, CMake 3.25 or newer, a GPU with Vulkan 1.3, and your own 4.93 `dev_flash` folder. The first configure downloads zlib, volk, glslang and the Vulkan headers.
+You need Windows, Visual Studio with C++, CMake 3.25 or newer, a GPU with Vulkan 1.3, and your own 4.93 `dev_flash` folder. The first configure downloads zlib, volk, glslang, FreeType and the Vulkan headers.
 
 ```
 cmake -S . -B build -DOPENVSH_FIRMWARE_DIR=<dev_flash folder>
 cmake --build build --config Debug --parallel
 ctest --test-dir build -C Debug -j 2
-build\Debug\vsh.exe --firmware <dev_flash folder>
+build\Debug\vsh.exe
 ```
 
-`vsh.exe` runs the startup sequence and loads `xmb_plugin`, whose category bar follows left and right, and `custom_render_plugin`, which draws the category icons with a port of the console's glass shader. They look dark because they tint what is behind them, and the wave does not exist yet. `--show-layout` draws a box where each icon belongs. The other plugins do not exist yet and are reported as missing.
+CMake writes the firmware folder to `firmware.txt` beside `vsh.exe`. Edit that file, set `OPENVSH_FIRMWARE` or pass `--firmware <folder>` to use another.
+
+`vsh.exe` runs the startup sequence and loads `xmb_plugin`, whose category bar follows left and right, and `custom_render_plugin`, which draws the category icons with a port of the console's glass shader. The selected category shows its name in the console's font, in US English for now. The items under each category do not exist yet. The icons look dark because they tint what is behind them, and the wave does not exist yet. `--show-layout` draws a box where each icon belongs. The other plugins do not exist yet and are reported as missing.
 
 ## Follow the entry point
 

@@ -1,5 +1,6 @@
 #include "paf/view.h"
 
+#include "paf/gim.h"
 #include "paf/job.h"
 #include "paf/log.h"
 #include "paf/xm_bar.h"
@@ -58,6 +59,26 @@ bool View::PageOpen(std::string_view name) {
     return true;
 }
 
+std::expected<gfx::Image, std::string> View::GetTexture(std::string_view name) const {
+    const Rco::Node* const node = resource_ ? resource_->Find(Rco::Texture, name) : nullptr;
+    if (!node) return std::unexpected(std::format("{} has no texture {}", name_, name));
+    const auto file = resource_->TextureData(*node);
+    if (!file) return std::unexpected(file.error());
+    return ReadGim(*file);
+}
+
+// vsh.elf: 0x35EAC0.
+std::expected<std::u16string, std::string> View::GetString(std::string_view name) const {
+    if (!resource_) return std::unexpected(std::format("{} has no resource", name_));
+    auto text = resource_->Text(language_, name);
+    if (!text) return std::unexpected(std::format("{}: {}", name_, text.error()));
+    return text;
+}
+
+void View::Load(ViewParam param, void (*loaded)(View&)) {
+    if (g_views) g_views->Load(std::move(param), loaded);
+}
+
 PhWidget* View::FindWidget(std::string_view name) const {
     for (const OpenPage& page : pages_) {
         for (const auto& widget : page.widgets) {
@@ -75,8 +96,9 @@ View* View::Find(std::string_view name) {
     return found == g_views->views_.end() ? nullptr : found->get();
 }
 
-ViewTable::ViewTable(ModuleTable& modules, const platform::PathResolver& resolver, JobQueue& jobs)
-    : modules_(modules), resolver_(resolver), jobs_(jobs) {
+ViewTable::ViewTable(ModuleTable& modules, const platform::PathResolver& resolver, JobQueue& jobs,
+                     std::uint16_t language)
+    : modules_(modules), resolver_(resolver), jobs_(jobs), language_(language) {
     g_views = this;
 }
 
@@ -93,6 +115,7 @@ ViewTable::~ViewTable() {
 std::unique_ptr<View> ViewTable::Create(const ViewParam& param) const {
     std::unique_ptr<View> view(new View);
     view->name_ = param.name;
+    view->language_ = language_;
     if (!param.module.empty()) {
         view->module_ = modules_.Load(param.module);
         if (!view->module_) return nullptr;

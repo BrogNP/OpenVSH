@@ -12,7 +12,7 @@ The XMB icons are not pictures. Each is a normal map that a shader lights as a p
 |---|---|---|---|---|---|---|---|---|---|---|
 | Icon | 1 | 2 | 3 | 4 | 5 | 35 | 6 | 7 | none | 8 |
 
-PSN uses the bitmap `tex_psn` instead (`xmb_plugin` `0x705C`). The names for all 70 numbers, such as `icon_user`, are at `0x9CF78`. A theme can replace an icon by name.
+PSN uses the bitmap `tex_psn` instead (`xmb_plugin` `0x705C`), a 128×128 GIM drawn without lighting. The names for all 70 numbers, such as `icon_user`, are at `0x9CF78`. A theme can replace an icon by name.
 
 ## Files
 
@@ -35,7 +35,7 @@ All are in `/dev_flash/vsh/resource/qgl`. A QRC is an archive of named files, op
 |---|---|---|---|---|---|
 | Set | night | yoake (dawn) | day | higure (dusk) | night |
 
-Between those hours it blends from one to the next, linearly **[I]**. The sets differ only in light direction, tint strength and `GLASS`.
+Between those hours it blends from one to the next, with a weight that is linear in time. The weight is passed to `qgl_base` (`0x39D6C`), whose own interpolation between the two sets has not been traced; we use a straight line **[I]**. The sets differ only in light direction, tint strength and `GLASS`.
 
 The tint is `amb.bmp` sampled at the time of day and at (month + fraction of month) / 12 + 1/24 (`0x10900`, `0x449B4`), with wrapping. This is where the monthly colour enters the icons: January is silver, December red.
 
@@ -43,7 +43,7 @@ This applies while the default theme's wave is visible (flag `0xA03AE`). With a 
 
 ## Drawing
 
-`0x40CE8` draws every queued icon as a unit square, scaled to 1.05 × the widget's size (`0x91E5C`).
+`0x40CE8` draws every queued icon as a unit square, scaled to 1.05 × the widget's size (`0x91E5C`). The sizes are in [widgets.md](widgets.md).
 
 | Shader input | Value |
 |---|---|
@@ -57,7 +57,7 @@ This applies while the default theme's wave is visible (flag `0xA03AE`). With a 
 | `RefractParams` | `REFR` R, G and B × `REFR SCL`, then `REFR TWEAK` |
 | `LuminanceParams` | A parabola through three fixed points whose heights `GLASS` scales |
 
-A light's direction is (sin Z cos X, sin Z sin X, cos Z) for its `ANG Z` and `ANG X`. The PAF camera sits 2.5 screen heights back (`vsh.elf` `0x3A2270`) **[I: that the XMB uses this default]**.
+A light's direction is (sin Z cos X, sin Z sin X, cos Z) for its `ANG Z` and `ANG X`. The PAF camera sits 2.5 screen heights back (`vsh.elf` `0x3A2270`), set by the `PhCamera` constructor through `0x3A2C30` and `0x371BE0`.
 
 The shader depends on output height. Above 720 lines it is `icons_no_ss`; at 720 and below it is `icons_full_ss`, with a mipmap bias of −0.4, or −0.8 at 576 and below.
 
@@ -71,5 +71,5 @@ The shader depends on output height. Above 720 lines it is `icons_no_ss`; at 720
 
 - `BackgroundMap` is black until the wave exists, so the icons look dark.
 - `icons_full_ss` for 720 lines and below. Only its mipmap bias is ported.
-- The PSN bitmap, theme icons, and the opacity and size changes lists can apply.
+- Theme icons.
 - The lights can also be rotated by an animated value at renderer `+0x2A0`. It starts as no rotation; what changes it has not been traced.

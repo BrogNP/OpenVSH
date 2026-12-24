@@ -11,7 +11,10 @@ set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 
 set(OPENVSH_FIRMWARE_DIR "" CACHE PATH
-    "A 4.93 dev_flash folder. Enables the tests that read firmware files.")
+    "A 4.93 dev_flash folder. Enables the tests that read firmware files, and is what vsh uses by default.")
+if(OPENVSH_FIRMWARE_DIR)
+    file(GENERATE OUTPUT "$<TARGET_FILE_DIR:vsh>/firmware.txt" CONTENT "${OPENVSH_FIRMWARE_DIR}\n")
+endif()
 
 include(FetchContent)
 set(FETCHCONTENT_QUIET ON)
@@ -36,6 +39,14 @@ FetchContent_Declare(glslang
     GIT_REPOSITORY https://github.com/KhronosGroup/glslang.git
     GIT_TAG 14.3.0 GIT_SHALLOW ON EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(glslang)
+# The console's cellFont also draws with FreeType.
+foreach(library ZLIB BZIP2 PNG HARFBUZZ BROTLI)
+    set(FT_DISABLE_${library} ON CACHE BOOL "" FORCE)
+endforeach()
+FetchContent_Declare(freetype
+    GIT_REPOSITORY https://github.com/freetype/freetype.git
+    GIT_TAG VER-2-13-3 GIT_SHALLOW ON EXCLUDE_FROM_ALL)
+FetchContent_MakeAvailable(freetype)
 set(VOLK_PULL_IN_VULKAN OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(volk)
 target_link_libraries(volk PUBLIC Vulkan::Headers)
@@ -54,6 +65,8 @@ endfunction()
 add_library(vsh_core OBJECT
     src/cxml/qrc.cpp
     src/paf/custom_render.cpp
+    src/paf/font.cpp
+    src/paf/gim.cpp
     src/paf/job.cpp
     src/paf/key_repeat.cpp
     src/paf/layout_table.cpp
@@ -68,7 +81,7 @@ add_library(vsh_core OBJECT
     src/vsh/startup.cpp)
 target_include_directories(vsh_core PUBLIC src)
 target_compile_definitions(vsh_core PUBLIC PAF_BUILD)
-target_link_libraries(vsh_core PUBLIC zlibstatic)
+target_link_libraries(vsh_core PUBLIC zlibstatic freetype)
 target_include_directories(vsh_core PRIVATE ${zlib_SOURCE_DIR} ${zlib_BINARY_DIR})
 if(WIN32)
     target_sources(vsh_core PRIVATE src/platform/win32/library.cpp)
@@ -76,26 +89,6 @@ else()
     message(FATAL_ERROR "Only the Windows platform layer exists so far.")
 endif()
 openvsh_warnings(vsh_core)
-
-add_executable(vsh
-    src/vsh/main.cpp
-    src/gfx/renderer.cpp
-    src/platform/win32/window.cpp)
-target_link_libraries(vsh PRIVATE vsh_core volk xinput)
-target_include_directories(vsh INTERFACE src)
-target_compile_definitions(vsh PRIVATE UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
-target_compile_definitions(volk PUBLIC VK_USE_PLATFORM_WIN32_KHR)
-set_target_properties(vsh PROPERTIES ENABLE_EXPORTS ON)
-openvsh_warnings(vsh)
-
-# One library per firmware .sprx, stored at the same path as on the console.
-function(openvsh_add_sprx name)
-    add_library(${name} MODULE ${ARGN})
-    target_link_libraries(${name} PRIVATE vsh)
-    set_target_properties(${name} PROPERTIES PREFIX ""
-        LIBRARY_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:vsh>/dev_flash/vsh/module")
-    openvsh_warnings(${name})
-endfunction()
 
 # Compiles icon.frag to icon_frag.h, which holds the SPIR-V as `icon_frag`.
 function(openvsh_add_shaders target)
@@ -114,6 +107,27 @@ function(openvsh_add_shaders target)
         target_sources(${target} PRIVATE ${out}/${name}.h)
     endforeach()
     target_include_directories(${target} PRIVATE ${out})
+endfunction()
+
+add_executable(vsh
+    src/vsh/main.cpp
+    src/gfx/renderer.cpp
+    src/platform/win32/window.cpp)
+target_link_libraries(vsh PRIVATE vsh_core volk xinput)
+target_include_directories(vsh INTERFACE src)
+target_compile_definitions(vsh PRIVATE UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
+target_compile_definitions(volk PUBLIC VK_USE_PLATFORM_WIN32_KHR)
+set_target_properties(vsh PROPERTIES ENABLE_EXPORTS ON)
+openvsh_warnings(vsh)
+openvsh_add_shaders(vsh src/gfx/shaders/sprite.vert src/gfx/shaders/sprite.frag)
+
+# One library per firmware .sprx, stored at the same path as on the console.
+function(openvsh_add_sprx name)
+    add_library(${name} MODULE ${ARGN})
+    target_link_libraries(${name} PRIVATE vsh)
+    set_target_properties(${name} PROPERTIES PREFIX ""
+        LIBRARY_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:vsh>/dev_flash/vsh/module")
+    openvsh_warnings(${name})
 endfunction()
 
 openvsh_add_sprx(xmb_plugin src/xmb_plugin/xmb_plugin.cpp)

@@ -1,5 +1,6 @@
 #include "gfx/renderer.h"
 #include "paf/custom_render.h"
+#include "paf/font.h"
 #include "paf/job.h"
 #include "paf/key_repeat.h"
 #include "paf/layout_table.h"
@@ -31,11 +32,12 @@ struct Options {
 };
 
 constexpr const char* kUsage =
-    "usage: vsh --firmware <4.93 dev_flash folder> [--frames <count>] [--show-layout]\n"
+    "usage: vsh [--firmware <4.93 dev_flash folder>] [--frames <count>] [--show-layout]\n"
     "--show-layout draws a box where each category icon belongs.\n"
-    "OPENVSH_FIRMWARE is used when --firmware is not given.";
+    "Without --firmware, the folder comes from OPENVSH_FIRMWARE, then from firmware.txt\n"
+    "beside vsh.exe.";
 
-Options ParseOptions(int argc, char** argv) {
+Options ParseOptions(int argc, char** argv, const std::filesystem::path& program_folder) {
     Options options;
     if (const char* folder = std::getenv("OPENVSH_FIRMWARE")) options.firmware = folder;
     for (int i = 1; i < argc; ++i) {
@@ -56,9 +58,20 @@ Options ParseOptions(int argc, char** argv) {
             throw std::runtime_error(kUsage);
         }
     }
+    if (options.firmware.empty()) {
+        // UTF-8, written by CMake from OPENVSH_FIRMWARE_DIR.
+        std::ifstream file(program_folder / "firmware.txt");
+        std::string line;
+        std::getline(file, line);
+        options.firmware = std::u8string(line.begin(), line.end());
+    }
     if (options.firmware.empty()) throw std::runtime_error(kUsage);
     return options;
 }
+
+// CELL_SYSUTIL_LANG_ENGLISH_US. The console takes this from its registry, which
+// first-time setup writes; neither exists here yet.
+constexpr std::uint16_t kLanguage = 1;
 
 // Every address and constant in this project comes from 4.93.
 void CheckFirmware(const platform::PathResolver& resolver) {
@@ -85,9 +98,9 @@ std::vector<gfx::Marker> LayoutMarkers() {
     const paf::View* const view = paf::View::Find("xmb_plugin");
     const auto* bar = view ? dynamic_cast<paf::PhXmBar*>(view->FindWidget("xmenu")) : nullptr;
     if (!bar) return markers;
-    const paf::Vec3 size = bar->icon_size();
     for (int i = 0; i < bar->count(); ++i) {
         const paf::Vec3 centre = bar->IconPosition(i);
+        const paf::Vec3 size = bar->IconSize(i);
         markers.push_back({960.0f + centre.x - size.x / 2, 540.0f - centre.y - size.y / 2, size.x,
                            size.y, i == bar->current() ? 0.9f : 0.3f});
     }
@@ -101,13 +114,17 @@ int Run(const Options& options, const std::filesystem::path& program_folder) {
     const paf::LayoutTable layout = LoadLayout(resolver, "1080");
     paf::LayoutTable::SetCurrent(&layout);
 
+    const auto font = paf::PhFont::Open(resolver);
+    if (!font) throw std::runtime_error(font.error());
+    paf::PhFont::SetCurrent(font->get());
+
     const auto window = platform::Window::Create("OpenVSH", {1920, 1080});
     gfx::Renderer renderer(*window);
 
     // Order matters: views use modules, and running jobs use both.
     paf::ModuleTable modules(resolver);
     paf::JobQueue jobs;
-    paf::ViewTable views(modules, resolver, jobs);
+    paf::ViewTable views(modules, resolver, jobs, kLanguage);
     vsh::Startup startup(views, jobs);
     startup.Begin();
 
@@ -132,7 +149,8 @@ int Run(const Options& options, const std::filesystem::path& program_folder) {
             options.show_layout ? LayoutMarkers() : std::vector<gfx::Marker>{};
         gfx::DrawList draws;
         const platform::Extent output = window->size();
-        paf::DrawContext context{draws, output.width, output.height};
+        paf::DrawContext context{draws, output.width, output.height,
+                                 renderer.SpritePipeline()};
         if (const paf::CustomRender render = paf::GetCustomRender()) render(context);
         views.Draw(context);
         if (!renderer.Frame(markers, draws)) std::this_thread::sleep_for(std::chrono::milliseconds(16));
@@ -144,8 +162,8 @@ int Run(const Options& options, const std::filesystem::path& program_folder) {
 
 int main(int argc, char** argv) {
     try {
-        return Run(ParseOptions(argc, argv),
-                   std::filesystem::absolute(argv[0]).parent_path());
+        const auto program_folder = std::filesystem::absolute(argv[0]).parent_path();
+        return Run(ParseOptions(argc, argv, program_folder), program_folder);
     } catch (const std::exception& error) {
         paf::Log("{}", error.what());
         return 1;

@@ -1,6 +1,6 @@
 # RCO widgets and XMB layout
 
-Status: static trace of 4.93 `vsh.elf`. **[I]** marks an inference. All offsets are into the node's data, after its 0x28-byte header.
+Status: static trace of 4.93 `vsh.elf`. All offsets are into the node's data, after its 0x28-byte header.
 
 `PafBuildRcoWidget` (`0x35F82C`) turns RCO object nodes into widgets.
 
@@ -14,10 +14,12 @@ Every widget node starts with these 0x58 bytes (`0x35F280`). All 5,485 widget no
 | `0x0C` | 4 floats | Colour, RGBA |
 | `0x1C` | 3 floats | Size |
 | `0x28` | 3 floats | Scale |
-| `0x34` | u16 | Style `0x12`, the anchor **[I]** |
+| `0x34` | u16 | Style `0x12`, the anchor (`0x36D90C`), below |
 | `0x38` | reference | `onInit` event |
 | `0x40` | 3 u32 | Layout ids for the position |
 | `0x4C` | 3 u32 | Layout ids for the size |
+
+The anchor shifts the widget by half its size: bits 1 and 2 to + and − x, `0x20` and `0x10` to + and − y, `0x200` and `0x100` to + and − z.
 
 ## Layout ids
 
@@ -43,7 +45,22 @@ With category *c* selected and spacing *s* = `factor[10]`:
 - the bar's origin is at x = −*c* × *s*
 - list *i* is at *i* × *s* from the origin, less `factor[11]` if it is before *c*, plus `factor[12]` if it is after
 
-A list draws its icon at y = `grid[0x97]` (225 at 1080), sized `grid[0x8C]` × `grid[0x8D]` (166 × 166), and its label at y = `grid[0x99]` (146). Another state uses `grid[0x98]` for the icon.
+The selected list and the others are drawn differently (values at 1080 lines):
+
+| | Selected | Others | Traced from |
+|---|---|---|---|
+| Icon y | 225, `grid[0x97]` | 215, `grid[0x98]` | |
+| Icon size | 159.36 | 111.55 | 166 (`grid[0x8C]`, `grid[0x8D]`) × 0.96, others × 0.7 again: `0x3ED310`, `0x68FBD4`, `0x68FBD8` |
+| Opacity | 1 | 0.7 | `0x3EE1D8`, `0x68FC10` |
+| Name | shown | hidden | |
+
+`FocusIn` (`0x3B0D90`) and `FocusOut` (`0x3B4484`) animate between the two over 200 ms with curve 5. `0x3ADB30` jumps without animating. Opacity is rounded to a byte (`0x36EE64`).
+
+The name (`0x3EDEC4`) is white with no shadow, size `grid[0x15]` (21). It is centred with its baseline at y = `grid[0x99]` (146). Anything below 0.03 opacity is not drawn. See [text.md](text.md).
+
+## Which categories appear
+
+`xmb_plugin` removes the TV category (`0x9320`) unless the conditions at `0x89EC`, `0x8120` and `0x8210` hold, which leaves nine. The bar starts on Users (`0x603C`). Later loads restore the last category, saved at `0x64F8`; we do not do that yet.
 
 ## Items in a list
 

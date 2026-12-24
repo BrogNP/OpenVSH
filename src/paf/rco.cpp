@@ -109,6 +109,7 @@ std::expected<Rco, std::string> Rco::Parse(std::span<const std::uint8_t> file) t
         return std::unexpected(std::format("unsupported RCO version {:#x}", field(Version)));
     }
 
+    std::size_t tree_end = 0;  // in the file, when the tree is compressed
     std::vector<std::uint8_t> image(file.begin(), file.begin() + kHeaderSize);
     switch (field(Compression)) {
         case 0x00: image.assign(file.begin(), file.end()); break;
@@ -116,6 +117,7 @@ std::expected<Rco, std::string> Rco::Parse(std::span<const std::uint8_t> file) t
             const auto tree = Inflate(Slice(file, kHeaderSize + 12, Read32(file, kHeaderSize)),
                                       Read32(file, kHeaderSize + 4));
             image.insert(image.end(), tree.begin(), tree.end());
+            tree_end = kHeaderSize + 12 + Read32(file, kHeaderSize);
             break;
         }
         default:
@@ -132,6 +134,22 @@ std::expected<Rco, std::string> Rco::Parse(std::span<const std::uint8_t> file) t
 
     Rco rco;
     TreeReader{image, field(Labels), field(Labels + 1), rco.nodes_}.Read(root, end, 0);
+    const Bytes labels = Slice(image, field(Labels), field(Labels + 1));
+    rco.labels_.assign(labels.begin(), labels.end());
+    // One block per language follows the tree: language, format, distance to the
+    // next block, packed size, size.
+    if (tree_end && rco.Find(TextLanguage)) {
+        std::size_t at = (tree_end + 3) & ~std::size_t{3};
+        while (true) {
+            const Bytes packed = Slice(file, at + 16, Read32(file, at + 8));
+            rco.texts_.push_back({Read16(file, at), Read32(file, at + 12),
+                                  {packed.begin(), packed.end()}});
+            const std::uint32_t step = Read32(file, at + 4);
+            if (step == 0) break;
+            if (step < 16) throw std::runtime_error("bad text block size");
+            at += step;
+        }
+    }
     if (field(Images) != kNone) {
         const Bytes images = Slice(file, field(Images), field(Images + 1));
         rco.images_.assign(images.begin(), images.end());
@@ -159,6 +177,43 @@ std::expected<std::vector<std::uint8_t>, std::string> Rco::TextureData(const Nod
     if (compression == 0) return std::vector<std::uint8_t>(packed.begin(), packed.end());
     if (compression == 1) return Inflate(packed, texture.U32(16));
     return std::unexpected(std::format("unsupported texture compression {}", compression));
+} catch (const std::exception& error) {
+    return std::unexpected(std::string(error.what()));
+}
+
+std::expected<std::u16string, std::string> Rco::Text(std::uint16_t language,
+                                                     std::string_view name) const try {
+    const auto block = std::ranges::find(texts_, language, &TextBlock::language);
+    if (block == texts_.end()) {
+        return std::unexpected(std::format("no text for language {}", language));
+    }
+    for (const Node& node : nodes_) {
+        // Language, format (1 is UTF-16), count, then label, size and offset.
+        if (node.type != TextLanguage || node.U16(0) != language) continue;
+        if (node.U16(2) != 1) return std::unexpected("unsupported text format");
+        const std::uint32_t count = node.U32(4);
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const std::size_t entry = 8 + std::size_t{12} * i;
+            const std::uint32_t label = node.U32(entry);
+            // The table's strings all end in a zero, so comparing one more byte
+            // than the name is enough.
+            if (label >= labels_.size() || labels_.size() - label <= name.size() ||
+                !std::equal(name.begin(), name.end(), labels_.begin() + label) ||
+                labels_[label + name.size()] != 0) {
+                continue;
+            }
+            const auto strings = Inflate(block->packed, block->size);
+            const Bytes bytes = Slice(strings, node.U32(entry + 8), node.U32(entry + 4));
+            std::u16string text;
+            for (std::size_t at = 0; at + 1 < bytes.size(); at += 2) {
+                const char16_t unit = Read16(bytes, at);
+                if (unit == 0) break;
+                text.push_back(unit);
+            }
+            return text;
+        }
+    }
+    return std::unexpected(std::format("no text named {}", name));
 } catch (const std::exception& error) {
     return std::unexpected(std::string(error.what()));
 }

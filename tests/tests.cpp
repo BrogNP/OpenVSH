@@ -2,6 +2,8 @@
 
 #include "custom_render_plugin/icon_settings.h"
 #include "cxml/qrc.h"
+#include "paf/font.h"
+#include "paf/gim.h"
 #include "paf/job.h"
 #include "paf/key_repeat.h"
 #include "paf/layout_table.h"
@@ -166,7 +168,7 @@ void TestPlugin(const std::filesystem::path& program_folder) {
     {
         paf::ModuleTable modules(paths);
         paf::JobQueue jobs;
-        paf::ViewTable views(modules, paths, jobs);
+        paf::ViewTable views(modules, paths, jobs, 1);
         const std::string module = "/dev_flash/vsh/module/test_plugin.sprx";
 
         int loaded = 0;
@@ -228,11 +230,19 @@ bool IsWidget(std::uint16_t type) {
 void TestBar(const paf::Rco& rco, const paf::Rco::Node& node, const paf::LayoutTable& table) {
     paf::PhXmBar bar(rco, node, table);
     EXPECT(bar.count() == static_cast<int>(node.U32(0x58)));
-    // xmenu is at (-395, 35), and icons sit 225 above it.
+    // xmenu is at (-395, 35). The selected icon sits 225 above it and is larger
+    // and more opaque than the others, which sit 215 above it.
     const auto at = [&](int i, float x) {
-        return Near(bar.IconPosition(i).x, x, 0.01f) && Near(bar.IconPosition(i).y, 260.0f);
+        const bool selected = i == bar.current();
+        const float size = 166.0f * 0.96f * (selected ? 1.0f : 0.7f);
+        return Near(bar.IconPosition(i).x, x, 0.01f) &&
+               Near(bar.IconPosition(i).y, selected ? 260.0f : 250.0f, 0.01f) &&
+               Near(bar.IconSize(i).x, size, 0.01f) && Near(bar.IconSize(i).y, size, 0.01f) &&
+               Near(bar.IconAlpha(i), selected ? 1.0f : 0.7f, 0.01f) &&
+               Near(bar.LabelPosition(i).x, x, 0.01f) &&
+               Near(bar.LabelPosition(i).y, 181.0f, 0.01f) &&
+               bar.LabelAlpha(i) == (selected ? 1.0f : 0.0f);
     };
-    EXPECT(bar.icon_size() == (paf::Vec3{166.0f, 166.0f, 0.0f}));
     EXPECT(at(0, -395.0f) && at(1, -185.0f) && at(2, 15.0f));
 
     paf::FrameClock clock;
@@ -265,6 +275,80 @@ void TestBar(const paf::Rco& rco, const paf::Rco::Node& node, const paf::LayoutT
     for (int i = 0; i < 60; ++i) bar.Update(clock);
     EXPECT(bar.current() == 0);
     EXPECT(at(0, -395.0f) && at(1, -185.0f) && at(2, 15.0f) && at(9, 1415.0f));
+
+    // Removing a category closes the gap and keeps the selection.
+    const std::string after = bar.list_name(6);
+    bar.DeleteList(5);
+    EXPECT(bar.count() == 9 && bar.current() == 0 && bar.list_name(5) == after);
+    EXPECT(at(0, -395.0f) && at(5, 615.0f) && at(8, 1215.0f));
+    while (bar.count() > 1) bar.DeleteList(0);
+    bar.DeleteList(0);
+    EXPECT(bar.count() == 1 && at(0, -395.0f));
+}
+
+// Names come from explore_plugin's resource and are drawn with the system font.
+void TestText(const std::filesystem::path& firmware) {
+    const auto rco = paf::Rco::Parse(ReadFile(firmware / "vsh/resource/explore_plugin_full.rco"));
+    EXPECT(rco.has_value());
+    if (!rco) return;
+    EXPECT(rco->Text(1, "msg_setting") == std::u16string(u"Settings"));
+    EXPECT(rco->Text(2, "msg_user") == std::u16string(u"Utilisateurs"));
+    EXPECT(rco->Text(1, "msg_psn") == std::u16string(u"PlayStation\u2122Network"));
+    EXPECT(!rco->Text(1, "msg_sett"));
+    EXPECT(!rco->Text(99, "msg_user"));
+
+    const platform::PathResolver paths(firmware, {});
+    const auto font = paf::PhFont::Open(paths);
+    EXPECT(font.has_value());
+    if (!font) return;
+    // The firmware's own table for font 5 (0x6FB2F4) at 64 pixels.
+    EXPECT((*font)->ascent() * 64.0f == 66.875f);
+    EXPECT((*font)->line_height() * 64.0f == 86.59375f);
+
+    const auto line = (*font)->DrawLine(u"Settings", 21.0f);
+    EXPECT(line.has_value());
+    if (!line) return;
+    const gfx::Image& image = line->image;
+    EXPECT(image.height == 30);  // 22 above the baseline, 7 below, 1 spare
+    EXPECT(image.width > 60 && image.width < 100);
+    // Whole pixels, so that text is not blurred.
+    const float left = line->centre.x - static_cast<float>(image.width) / 2;
+    EXPECT(left == std::floor(left));
+    EXPECT(line->centre.y + static_cast<float>(image.height) / 2 == 22.0f);
+    int strongest = 0;
+    bool border_clear = true;
+    for (std::uint32_t y = 0; y < image.height; ++y) {
+        for (std::uint32_t x = 0; x < image.width; ++x) {
+            const int alpha = image.pixels[(y * image.width + x) * 4 + 3];
+            strongest = std::max(strongest, alpha);
+            if (y == 0 || y + 1 == image.height) border_clear = border_clear && alpha == 0;
+        }
+    }
+    EXPECT(strongest > 200 && border_clear);
+    EXPECT((*font)->DrawLine(u"", 21.0f).has_value());
+    EXPECT((*font)->DrawLine(u"\uFFFF\n\u3042", 21.0f).has_value());
+    EXPECT(!(*font)->DrawLine(u"A", 0.0f));
+}
+
+void TestGim(const paf::Rco& rco) {
+    const paf::Rco::Node* const node = rco.Find(paf::Rco::Texture, "tex_psn");
+    EXPECT(node);
+    if (!node) return;
+    const auto file = rco.TextureData(*node);
+    EXPECT(file.has_value());
+    if (!file) return;
+    const auto image = paf::ReadGim(*file);
+    EXPECT(image && image->width == 128 && image->height == 128 && image->levels == 1);
+    if (image) {
+        EXPECT(image->pixels.size() == 128 * 128 * 4);
+        // The corner is transparent blue (0, 106, 182), stored B, G, R, A.
+        EXPECT(image->pixels[0] == 182 && image->pixels[1] == 106 && image->pixels[2] == 0 &&
+               image->pixels[3] == 0);
+    }
+    // Damage must be reported, never crash.
+    for (std::size_t size = 0; size < 0x90; ++size) {
+        EXPECT(!paf::ReadGim(std::span(*file).first(size)));
+    }
 }
 
 void TestQrc(const std::filesystem::path& firmware) {
@@ -382,6 +466,8 @@ void TestFirmware(const std::filesystem::path& firmware) {
                                               etc / "layout_factor_table_1080.txt");
     EXPECT(table.has_value());
     if (table) TestBar(*xmb, *menu, *table);
+    TestGim(*xmb);
+    TestText(firmware);
 }
 
 }  // namespace

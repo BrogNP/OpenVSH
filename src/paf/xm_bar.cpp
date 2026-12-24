@@ -1,32 +1,119 @@
 #include "paf/xm_bar.h"
 
+#include <algorithm>
+
 namespace paf {
 namespace {
 
-// Layout ids PhXmList and its appearance give the category icon: styles 0x84
-// (0x3B6B64) and 0x86 (0x3EDEC4). Their authored values are 0.
-constexpr std::uint32_t kIconY = 0x97;
-constexpr std::uint32_t kIconWidth = 0x8C;
-constexpr std::uint32_t kIconHeight = 0x8D;
+// Layout ids for the category icon: styles 0x84 and 0x85 (0x3B6B64), the
+// positions when selected and not, and 0x86 (0x3EDEC4), the size. Their
+// authored values are 0.
+constexpr std::uint32_t kFocusedY = 0x97;
+constexpr std::uint32_t kUnfocusedY = 0x98;
+constexpr std::uint32_t kWidth = 0x8C;
+constexpr std::uint32_t kHeight = 0x8D;
+// The name: style 0x88 and text size 0, both from 0x3EDEC4.
+constexpr std::uint32_t kLabelY = 0x99;
+constexpr std::uint32_t kLabelSize = 0x15;
+
+// 0x3ED310 scales the size, and 0x3EE1D8 sets the opacity.
+constexpr float kFocusedScale = 0.96f;   // 0x68FBD4
+constexpr float kUnfocusedScale = 0.7f;  // 0x68FBD8, on top of the first
+constexpr float kUnfocusedAlpha = 0.7f;  // 0x68FC10
+
+constexpr float kMinTextAlpha = 0.03f;   // 0x68E6FC
+
+Vec3 Mix(const Vec3& a, const Vec3& b, float t) {
+    return {a.x * (1.0f - t) + b.x * t, a.y * (1.0f - t) + b.y * t, a.z * (1.0f - t) + b.z * t};
+}
+
+float ToByteAndBack(float value) {
+    return static_cast<float>(static_cast<int>(value * 255.0f)) / 255.0f;
+}
 
 }  // namespace
+
+XmListAppear::XmListAppear(const LayoutTable& table) {
+    const Vec3 size{table.Grid(kWidth) * kFocusedScale, table.Grid(kHeight) * kFocusedScale, 0.0f};
+    focused_ = {{0.0f, table.Grid(kFocusedY), 0.0f}, size, 1.0f, 1.0f};
+    unfocused_ = {{0.0f, table.Grid(kUnfocusedY), 0.0f},
+                  {size.x * kUnfocusedScale, size.y * kUnfocusedScale, 0.0f},
+                  kUnfocusedAlpha, 0.0f};
+    SetFocused(false);
+}
+
+void XmListAppear::SetFocused(bool focused) {
+    now_ = focused ? focused_ : unfocused_;
+    timer_.reset();
+}
+
+void XmListAppear::SetFocused(bool focused, float duration_ms, const FrameClock& clock) {
+    if (duration_ms <= 0.0f) return SetFocused(focused);
+    from_ = now_;
+    target_ = focused ? focused_ : unfocused_;
+    timer_.emplace(clock, duration_ms, 0.0f, Curve::Damp);
+}
+
+// 0x3ECD40 and 0x3ECA4C.
+void XmListAppear::Update(const FrameClock& clock) {
+    if (!timer_) return;
+    const float t = timer_->Step(clock);
+    if (timer_->state() == PhTimer::State::Done) {
+        now_ = target_;
+        timer_.reset();
+        return;
+    }
+    now_ = {Mix(from_.position, target_.position, t), Mix(from_.size, target_.size, t),
+            from_.alpha * (1.0f - t) + target_.alpha * t,
+            from_.label_alpha * (1.0f - t) + target_.label_alpha * t};
+}
+
+// Stored as a byte when set (0x36EE64) and again when drawn (0x36DF30).
+float XmListAppear::DrawnAlpha() const { return ToByteAndBack(ToByteAndBack(now_.alpha)); }
+
+// The same for text: 0x38BBE0 and 0x3909D8.
+float XmListAppear::DrawnLabelAlpha() const {
+    return ToByteAndBack(ToByteAndBack(now_.label_alpha));
+}
 
 PhXmBar::PhXmBar(const Rco& rco, const Rco::Node& node, const LayoutTable& table)
     : PhWidget(node, table),
       spacing_(table.Factor(10)),
       gap_left_(table.Factor(11)),
       gap_right_(table.Factor(12)),
-      icon_offset_{0.0f, table.Grid(kIconY), 0.0f},
-      icon_size_{table.Grid(kIconWidth), table.Grid(kIconHeight), 0.0f} {
+      label_y_(table.Grid(kLabelY)),
+      label_size_(table.Grid(kLabelSize)) {
     // The node also stores a list count at 0x58. The firmware creates that many
     // lists and then fills them from the children; the two always match here.
     for (const std::uint32_t child : node.children) {
         const Rco::Node& list = rco.node(child);
         if (list.type != Rco::XList) continue;
-        const float x = spacing_ * static_cast<float>(lists_.size());
-        lists_.push_back({list.name, {}, nullptr});
-        lists_.back().position.Set({lists_.size() == 1 ? x : x + gap_right_, 0.0f, 0.0f});
+        lists_.push_back({list.name, {}, XmListAppear(table), nullptr, {}, {}});
     }
+    Jump(0);
+}
+
+// Where a list sits relative to the origin while current_ is selected.
+float PhXmBar::ListX(int index) const {
+    const float x = spacing_ * static_cast<float>(index);
+    return index < current_ ? x - gap_left_ : index > current_ ? x + gap_right_ : x;
+}
+
+void PhXmBar::Jump(int index) {
+    current_ = index;
+    origin_.Set({-spacing_ * static_cast<float>(index), 0.0f, 0.0f});
+    for (int i = 0; i < count(); ++i) {
+        lists_[i].position.Set({ListX(i), 0.0f, 0.0f});
+        lists_[i].appear.SetFocused(i == index);
+    }
+}
+
+void PhXmBar::DeleteList(int index) {
+    if (index < 0 || index >= count() || count() < 2) return;
+    lists_.erase(lists_.begin() + index);
+    // As in the firmware, removing a list before the current one leaves the
+    // index alone, which selects the next category.
+    Jump(std::min(current_, count() - 1));
 }
 
 void PhXmBar::OnKeycode(const KeyEvent& event, const FrameClock& clock) {
@@ -50,37 +137,59 @@ bool PhXmBar::ScrollRight(float duration_ms, const FrameClock& clock) {
 void PhXmBar::Scroll(int step, float duration_ms, const FrameClock& clock) {
     const int previous = current_;
     current_ += step;
-    const float x = spacing_ * static_cast<float>(current_);
-    origin_.MoveTo({-x, 0.0f, 0.0f}, duration_ms, clock);
+    origin_.MoveTo({-spacing_ * static_cast<float>(current_), 0.0f, 0.0f}, duration_ms, clock);
     // Only the two lists that trade places move relative to the origin.
-    lists_[current_].position.MoveTo({x, 0.0f, 0.0f}, duration_ms, clock);
-    const float old_x = spacing_ * static_cast<float>(previous);
-    lists_[previous].position.MoveTo({step > 0 ? old_x - gap_left_ : old_x + gap_right_, 0.0f, 0.0f},
-                                     duration_ms, clock);
+    for (const int i : {previous, current_}) {
+        lists_[i].position.MoveTo({ListX(i), 0.0f, 0.0f}, duration_ms, clock);
+        lists_[i].appear.SetFocused(i == current_, duration_ms, clock);
+    }
     if (on_cursor_move) on_cursor_move(current_, previous);
 }
 
 void PhXmBar::Update(const FrameClock& clock) {
     origin_.Update(clock);
-    for (List& list : lists_) list.position.Update(clock);
+    for (List& list : lists_) {
+        list.position.Update(clock);
+        list.appear.Update(clock);
+    }
 }
 
 void PhXmBar::SetIcon(int index, std::unique_ptr<CustomDraw> icon) {
     lists_[index].icon = std::move(icon);
 }
 
+void PhXmBar::SetTexture(int index, gfx::TextureId texture) { lists_[index].texture = texture; }
+
 void PhXmBar::Draw(DrawContext& context) const {
     for (int i = 0; i < count(); ++i) {
-        // The firmware passes the list's own opacity, which nothing changes yet.
-        if (lists_[i].icon) lists_[i].icon->Draw(context, IconPosition(i), icon_size_, 1.0f);
+        const List& list = lists_[i];
+        if (list.icon) {
+            list.icon->Draw(context, IconPosition(i), IconSize(i), IconAlpha(i));
+        } else if (list.texture) {
+            DrawSprite(context, *list.texture, IconPosition(i), IconSize(i),
+                       {1.0f, 1.0f, 1.0f, IconAlpha(i)});
+        }
+        if (list.label && LabelAlpha(i) >= kMinTextAlpha) {
+            const Vec3 at = LabelPosition(i);
+            const Vec3& offset = list.label->centre;
+            DrawSprite(context, list.label->texture, {at.x + offset.x, at.y + offset.y, 0.0f},
+                       list.label->size, {1.0f, 1.0f, 1.0f, LabelAlpha(i)});
+        }
     }
+}
+
+Vec3 PhXmBar::LabelPosition(int index) const {
+    const Vec3& list = lists_[index].position.value();
+    const Vec3& origin = origin_.value();
+    return {position().x + origin.x + list.x, position().y + origin.y + list.y + label_y_, 0.0f};
 }
 
 Vec3 PhXmBar::IconPosition(int index) const {
     const Vec3& list = lists_[index].position.value();
     const Vec3& origin = origin_.value();
-    return {position().x + origin.x + list.x + icon_offset_.x,
-            position().y + origin.y + list.y + icon_offset_.y, 0.0f};
+    const Vec3& icon = lists_[index].appear.position();
+    return {position().x + origin.x + list.x + icon.x, position().y + origin.y + list.y + icon.y,
+            0.0f};
 }
 
 }  // namespace paf

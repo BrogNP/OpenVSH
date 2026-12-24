@@ -50,8 +50,21 @@ public:
     // The stored image file: GIM, PNG or JPEG.
     std::expected<std::vector<std::uint8_t>, std::string> TextureData(const Node& texture) const;
 
+    // A string from the text table of a language, for example msg_user in 1.
+    std::expected<std::u16string, std::string> Text(std::uint16_t language,
+                                                    std::string_view name) const;
+
 private:
+    // The strings of one language: a UTF-16 block the text nodes point into.
+    struct TextBlock {
+        std::uint16_t language;
+        std::uint32_t size;  // unpacked
+        std::vector<std::uint8_t> packed;
+    };
+
     std::vector<Node> nodes_;
+    std::vector<std::uint8_t> labels_;
+    std::vector<TextBlock> texts_;
     std::vector<std::uint8_t> images_;
 };
 

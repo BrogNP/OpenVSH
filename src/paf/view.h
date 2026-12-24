@@ -1,10 +1,12 @@
 #pragma once
 
+#include "gfx/image.h"
 #include "paf/export.h"
 #include "paf/module.h"
 #include "paf/rco.h"
 #include "paf/widget.h"
 
+#include <expected>
 #include <functional>
 #include <map>
 #include <memory>
@@ -44,11 +46,20 @@ public:
 
     // A loaded view, or null.
     static View* Find(std::string_view name);
+    // For plugins: loads a view through the shell's table. `loaded` is a plain
+    // function so that nothing the plugin allocated outlives it.
+    static void Load(ViewParam param, void (*loaded)(View&));
 
     const std::string& name() const { return name_; }
     const Rco* resource() const { return resource_ ? &*resource_ : nullptr; }
     void SetInterface(int id, void* table) { interfaces_[id] = table; }
     void* GetInterface(int id) const;
+
+    // Decodes an image from the resource.
+    std::expected<gfx::Image, std::string> GetTexture(std::string_view name) const;
+
+    // A string in the system language.
+    std::expected<std::u16string, std::string> GetString(std::string_view name) const;
 
     // Builds a page's widgets from the resource. False, with the reason logged,
     // if it has no such page. Opening an open page does nothing. Main thread.
@@ -61,6 +72,7 @@ private:
     View() = default;
 
     std::string name_;
+    std::uint16_t language_ = 0;
     std::shared_ptr<Module> module_;
     std::optional<Rco> resource_;
     std::map<int, void*> interfaces_;
@@ -76,7 +88,9 @@ private:
 // Loads views in the background and owns them. Main thread only.
 class PAF_API ViewTable {
 public:
-    ViewTable(ModuleTable& modules, const platform::PathResolver& resolver, JobQueue& jobs);
+    // `language` is a CELL_SYSUTIL_LANG number, such as 1 for US English.
+    ViewTable(ModuleTable& modules, const platform::PathResolver& resolver, JobQueue& jobs,
+              std::uint16_t language);
     ~ViewTable();
     ViewTable(const ViewTable&) = delete;
     ViewTable& operator=(const ViewTable&) = delete;
@@ -95,6 +109,7 @@ private:
     ModuleTable& modules_;
     const platform::PathResolver& resolver_;
     JobQueue& jobs_;
+    std::uint16_t language_;
     std::vector<std::unique_ptr<View>> views_;
 };
 

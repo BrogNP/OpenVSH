@@ -4,9 +4,42 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace paf {
+
+// How a list draws its category icon and name, which depends on whether the list is the
+// selected one. vsh.elf: constructor 0x3EDEC4, vtable 0x6C93B0.
+class PAF_API XmListAppear {
+public:
+    struct State {
+        Vec3 position;  // centre, relative to the list
+        Vec3 size;
+        float alpha = 1.0f;
+        float label_alpha = 1.0f;
+    };
+
+    explicit XmListAppear(const LayoutTable& table);
+
+    // Styles 0x1000011 and 0x1000012. A duration of 0 applies at once.
+    void SetFocused(bool focused, float duration_ms, const FrameClock& clock);
+    void SetFocused(bool focused);
+    void Update(const FrameClock& clock);
+
+    const Vec3& position() const { return now_.position; }
+    const Vec3& size() const { return now_.size; }
+    float DrawnAlpha() const;
+    float DrawnLabelAlpha() const;
+
+private:
+    State focused_;
+    State unfocused_;
+    State now_;
+    State from_;
+    State target_;
+    std::optional<PhTimer> timer_;
+};
 
 // The row of categories, `xmenu` in xmb_plugin_normal.rco. Each category is a
 // list; items inside the lists are not implemented yet.
@@ -24,13 +57,28 @@ public:
     // False at the ends of the bar. 0x3AD728 and 0x3AD3BC.
     bool ScrollLeft(float duration_ms, const FrameClock& clock);
     bool ScrollRight(float duration_ms, const FrameClock& clock);
+    // Removes a category, unless it is the last one. 0x3AECF0.
+    void DeleteList(int index);
 
     int count() const { return static_cast<int>(lists_.size()); }
     int current() const { return current_; }
     const std::string& list_name(int index) const { return lists_[index].name; }
     Vec3 IconPosition(int index) const;  // centre, in layout space
-    Vec3 icon_size() const { return icon_size_; }
+    Vec3 IconSize(int index) const { return lists_[index].appear.size(); }
+    float IconAlpha(int index) const { return lists_[index].appear.DrawnAlpha(); }
     void SetIcon(int index, std::unique_ptr<CustomDraw> icon);
+    void SetTexture(int index, gfx::TextureId texture);
+
+    // The category's name. Only the selected list shows it.
+    struct Label {
+        gfx::TextureId texture;
+        Vec3 centre;  // relative to the label's position
+        Vec3 size;
+    };
+    void SetLabel(int index, const Label& label) { lists_[index].label = label; }
+    float label_size() const { return label_size_; }
+    Vec3 LabelPosition(int index) const;  // middle of the baseline, in layout space
+    float LabelAlpha(int index) const { return lists_[index].appear.DrawnLabelAlpha(); }
 
     // onCursorMove (0x80005): the new category, then the old one.
     std::function<void(int, int)> on_cursor_move;
@@ -39,9 +87,14 @@ private:
     struct List {
         std::string name;
         AnimatedPosition position;  // relative to origin_
+        XmListAppear appear;
         std::unique_ptr<CustomDraw> icon;
+        std::optional<gfx::TextureId> texture;
+        std::optional<Label> label;
     };
 
+    float ListX(int index) const;
+    void Jump(int index);  // 0x3ADB30
     void Scroll(int step, float duration_ms, const FrameClock& clock);
 
     std::vector<List> lists_;
@@ -50,8 +103,8 @@ private:
     float spacing_;    // factor 10
     float gap_left_;   // factor 11, extra distance for lists before the current one
     float gap_right_;  // factor 12, the same for lists after it
-    Vec3 icon_offset_;
-    Vec3 icon_size_;
+    float label_y_;
+    float label_size_;
 };
 
 }  // namespace paf

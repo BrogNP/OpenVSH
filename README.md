@@ -1,5 +1,7 @@
 # OpenVSH
 
+![The XMB in OpenVSH, with the Settings category selected](docs/screenshot.png)
+
 OpenVSH is a faithful port of the latest PS3 shell (VSH, firmware 4.93) to PC. It is meant as an accurate base that you can modify for your own purposes, such as adding support for your own game library.
 
 The end goal is a complete UI: every Settings menu, and all of PAF, the console's UI framework, ported. Much of it is still missing.

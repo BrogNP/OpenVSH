@@ -29,6 +29,8 @@ struct Vec3 {
 // group. vsh.elf: 0x38DAD0.
 namespace anchor {
 inline constexpr std::uint16_t Centre = 0x00, Left = 0x01, Right = 0x02;
+// Of text only: like Centre, for a box that is no wider than the words.
+inline constexpr std::uint16_t Block = 3;
 inline constexpr std::uint16_t Middle = 0x00, Top = 0x10, Bottom = 0x20, Baseline = 0x30;
 }  // namespace anchor
 

@@ -31,6 +31,11 @@ constexpr int kMaxId = 0x40, kMaxPassword = 0x1E;
 // Layout ids of where the check boxes are and how wide they may be: 0x5524.
 constexpr std::uint32_t kChecksY = 0x9F9, kChecksWidth = 0x9FA;
 
+// How much larger a button is than its words: 0x5448.
+constexpr std::uint32_t kButtonX = 0xA02, kButtonY = 0xA03;
+constexpr std::uint32_t kLineSpacing = 0x9FF;  // 0x5C58
+constexpr float kDisabledGrey = 0.25f;  // 0x19D40
+
 constexpr const char* kSignInPage = "page_npsignin_signin";
 constexpr const char* kSigningInPage = "page_npsignin_signining";
 constexpr const char* kBackPage = "page_npsignin_background";
@@ -76,6 +81,22 @@ bool Complete() {
     const auto* const id = IdBox();
     const auto* const password = PasswordBox();
     return id && password && !id->text().empty() && !password->text().empty();
+}
+
+// The words of the button are dark until it can be used. 0x511C.
+void ShowComplete() {
+    const float shade = Complete() ? 1.0f : kDisabledGrey;
+    if (auto* const button = SignInButton()) button->SetTextColour({shade, shade, shade, 1.0f});
+}
+
+// 0x7370 and 0x8F7C, with 0x5448.
+void OnInitButton(paf::View*, const paf::EventArgs& args) {
+    auto* const button = dynamic_cast<paf::PhButton*>(args.widget);
+    if (!button) return;
+    const paf::LayoutTable& table = paf::LayoutTable::Current();
+    button->SetParts({.x = true});
+    button->SetSize({button->text().extent().x + table.Grid(kButtonX), table.Grid(kButtonY), 0.0f});
+    ShowComplete();
 }
 
 // 0x5938.
@@ -155,6 +176,7 @@ void OnActivateSignIn(paf::View* view, const paf::EventArgs&) {
     paf::PhEditBox* const id = IdBox();
     paf::PhEditBox* const password = PasswordBox();
     if (!id || !password) return;
+    ShowComplete();
     (id->text().empty() ? id : password)->SetFocus();
     ShowHints(6);
     if (Complete() && g_entered.automatic && g_button_first) {
@@ -174,7 +196,10 @@ void OnCancelSignIn(paf::View*, const paf::EventArgs& args) {
 void Edit(paf::PhEditBox* box, const paf::EventArgs& args) {
     if (args.repeat || g_closing || !box) return;
     ShowHints(0);
-    box->on_edit_end = [](bool) { ShowHints(6); };
+    box->on_edit_end = [](bool) {
+        ShowComplete();
+        ShowHints(6);
+    };
     box->BeginEdit();
 }
 
@@ -224,6 +249,18 @@ void OnSignedIn(const std::string& error) {
                              OpenPage(kSignInPage);
                          }});
     ShowHints(4);
+}
+
+// 0x5C58. The lines start at the same place, and are in the middle together.
+void OnInitSigningIn(paf::View*, const paf::EventArgs&) {
+    auto* const text = Find<paf::PhText>("text_npsignin_signining");
+    if (!text) return;
+    text->SetAnchor(paf::anchor::Block);
+    text->SetAlignment(paf::anchor::Left);
+    text->SetWrap(true, paf::LayoutTable::Current().Grid(kLineSpacing));
+    const std::u16string words = text->text();
+    text->SetText({});
+    text->SetText(words);
 }
 
 // 0x7614. The second text appears if it takes long.
@@ -282,6 +319,8 @@ constexpr paf::ViewEvent kEvents[] = {
      }},
     {"OnFocusDownCheckBoxList", FocusOn<SignInButton>},
     {"OnCursorMoveCheckBoxList", OnMoveChecks},
+    {"OnInitButtonSignin", OnInitButton},
+    {"OnInitButtonResetPw", OnInitButton},
     {"OnPushButtonSignin", OnPushSignIn},
     // 0x79BC.
     {"OnFocusUpButtonSignin",
@@ -303,7 +342,7 @@ constexpr paf::ViewEvent kEvents[] = {
          paf::Log("npsignin_plugin: resetting the password is not implemented");
      }},
     {"OnFocusUpButtonResetPw", FocusOn<SignInButton>},
-    {"OnInitPageNpSignining", [](paf::View*, const paf::EventArgs&) {}},
+    {"OnInitPageNpSignining", OnInitSigningIn},
     {"OnActivatePageNpSignining", OnActivateSigningIn},
     {"OnCancelPageNpSignining", OnCancelSigningIn},
 };
@@ -335,7 +374,11 @@ paf::ViewCallbacks g_callbacks{
     },
     .start = nullptr,
     .unknown2 = nullptr,
-    .stop = [](paf::View*) { g_view = nullptr; },
+    .stop = [](paf::View*) {
+        g_view = nullptr;
+        // It must not call back into this module any more.
+        if (np::Service* const service = np::Service::Current()) service->Cancel();
+    },
 };
 
 }  // namespace

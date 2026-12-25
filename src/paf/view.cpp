@@ -47,7 +47,9 @@ constexpr Keycode kMoves[] = {Keycode::Left, Keycode::Right, Keycode::Up, Keycod
 namespace check_event {
 constexpr std::size_t Push = 0x80, CursorMove = 0x88, Up = 0xB0, Down = 0xB8;
 }  // namespace check_event
-constexpr std::size_t kButtonTexture = 0x58, kButtonText = 0x70;
+constexpr std::size_t kWidgetInit = 0x38;
+constexpr std::size_t kButtonTexture = 0x58, kButtonShadow = 0x60, kButtonFocus = 0x68,
+                      kButtonText = 0x70;
 constexpr std::size_t kEditBoxText = 0x58;
 
 // Every control below a widget with where it is on the screen.
@@ -243,6 +245,15 @@ std::unique_ptr<PhWidget> View::Build(const Rco::Node& node, std::vector<Init>& 
         if (const Rco::Node* const texture = resource_->TextureOf(node, kButtonTexture)) {
             if (const auto loaded = Texture(texture->name)) button->SetTexture(*loaded);
         }
+        if (const Rco::Node* const shadow = resource_->TextureOf(node, kButtonShadow)) {
+            if (const auto loaded = Texture(shadow->name)) button->SetShadowTexture(*loaded);
+        }
+        if (const Rco::Node* const focus = resource_->TextureOf(node, kButtonFocus)) {
+            if (const auto loaded = Texture(focus->name)) button->SetFocusTexture(*loaded);
+        }
+        if (auto init = resource_->EventName(node, kWidgetInit); !init.empty()) {
+            inits.push_back({button.get(), std::move(init)});
+        }
         Connect(*button, node, control_event::Button);
         return button;
     }
@@ -309,7 +320,9 @@ bool View::PageOpen(std::string_view name, int priority) {
         return false;
     }
     // A page with other controls says itself where the focus goes.
-    if (!inits.empty() && page->children.size() == 1 && !dynamic_cast<PhCheckBoxList*>(inits.front().widget)) {
+    if (!inits.empty() && page->children.size() == 1 &&
+        !dynamic_cast<PhCheckBoxList*>(inits.front().widget) &&
+        !dynamic_cast<PhButton*>(inits.front().widget)) {
         open.focus = inits.front().widget;
     }
     pages_.push_back(std::move(open));

@@ -6,6 +6,7 @@
 #include "paf/controls.h"
 #include "paf/export.h"
 #include "paf/key_repeat.h"
+#include "paf/layout_table.h"
 #include "paf/log.h"
 #include "paf/module.h"
 #include "paf/unicode.h"
@@ -25,6 +26,8 @@ namespace {
 using basic_plugins::Hint;
 using vsh::MessageDialog;
 
+constexpr std::uint32_t kButtonX = 0x1CC, kButtonY = 0x1CD;  // 0x2E1C
+constexpr float kDisabledGrey = 0.25f;  // 0x6228
 constexpr float kFadeMs = 200.0f;  // 0x6218
 constexpr int kMaxName = 16;       // characters, not bytes
 constexpr const char* kPicture = "/dev_flash/vsh/resource/explore/user/000.png";
@@ -110,8 +113,22 @@ void OnTakenClosed(int) {
     ShowHints(true, true);
 }
 
+// 0x2E1C and 0x2B10. The button is a little larger than its words, which are dark while
+// there is no name.
+void ShowButton() {
+    paf::PhButton* const button = Button();
+    const paf::PhEditBox* const box = NameBox();
+    if (!button || !box) return;
+    const paf::LayoutTable& table = paf::LayoutTable::Current();
+    button->SetParts({.x = true});
+    button->SetSize({button->text().extent().x + table.Grid(kButtonX), table.Grid(kButtonY), 0.0f});
+    const float shade = box->text().empty() ? kDisabledGrey : 1.0f;
+    button->SetTextColour({shade, shade, shade, 1.0f});
+}
+
 // The part of 0x3C74 for coming back from the keyboard.
 void OnEditEnd(bool) {
+    ShowButton();
     paf::PhEditBox* const box = NameBox();
     if (!box || g_closing || !IsTaken(box->text())) return;
     OpenError("msg_error_other_username_create_pls", true, OnTakenClosed);
@@ -157,6 +174,7 @@ void OnActivate(paf::View* view, const paf::EventArgs&) {
     if (paf::PhPlane* const seat = Seat()) {
         seat->FadeTo(1.0f, kFadeMs, paf::FrameClock::Current(), paf::Curve::Linear);
     }
+    ShowButton();
     if (paf::PhButton* const button = Button()) button->SetFocus();
     ShowHints(true, true);
 }

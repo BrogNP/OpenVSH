@@ -31,6 +31,7 @@ It is an early base. Today you can move through the XMB and view what is in it, 
 - The XMB: categories, rows, icons, text, menu sounds and the clock
 - The wave and sparkles, in colours that follow the time
 - Theme Settings: changing the colour of the XMB, which is saved for the user
+- The PSN sign-in page. There is no server, so it only signs in with `--sample-friends`
 - Users: creating one and logging in as another
 - The on-screen keyboard, in English, beside the PC's own keyboard
 - Sound Settings: turning the key tone on and off

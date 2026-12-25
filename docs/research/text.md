@@ -39,7 +39,7 @@ The console renders through FreeType with no hinting and no embedded bitmaps (lo
 
 ## Position and line breaks
 
-`0x38DAD0` places text by its anchor (style `0x12`). The low digit is horizontal: 0 centre, 1 left, 2 right. The high digit is vertical: 0 middle, `0x10` top, `0x20` bottom, `0x30` first baseline, `0x40` last baseline.
+`0x38DAD0` places text by its anchor (style `0x12`). The low digit is horizontal: 0 centre, 1 left, 2 right, 3 centre with the width of the words instead of the box. The high digit is vertical: 0 middle, `0x10` top, `0x20` bottom, `0x30` first baseline, `0x40` last baseline.
 
 - Lines are **text size + line spacing** apart (`+0x208` is the size, from `0x37B998`), not one line height.
 - The middle anchor puts the top edge at half that height, rounded up and then rounded to a whole pixel. The height of a line does not depend on its glyphs, so text looks slightly low; rows make up for it with a 5 pixel offset.

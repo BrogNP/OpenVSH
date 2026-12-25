@@ -1,10 +1,12 @@
 // explore_plugin.sprx: fills every category except Settings with rows. Only the ones
-// in Users can be chosen so far.
+// in Users and the one for signing in can be chosen so far.
 #include "basic_plugins/interface.h"
 #include "custom_render_plugin/interface.h"
 #include "explore_plugin/category.h"
 #include "explore_plugin/interface.h"
 #include "explore_plugin/rows.h"
+#include "npsignin_plugin/interface.h"
+#include "np/service.h"
 #include "paf/export.h"
 #include "paf/layout_table.h"
 #include "paf/log.h"
@@ -139,6 +141,22 @@ public:
         if (paf::PhWidget::Focused()) list_.FocusIn(paf::FrameClock::Current());
     }
 
+    // The same for rows that change by themselves. The one of the same kind keeps the place.
+    void Refresh(const std::vector<explore::Segment>& segments, bool has_focus) {
+        const explore::Row before = rows_.empty() ? explore::Row() : rows_[list_.current()];
+        rows_.clear();
+        for (const explore::Segment& segment : segments) {
+            rows_.insert(rows_.end(), segment.rows.begin(), segment.rows.end());
+        }
+        const auto found = std::ranges::find_if(rows_, [&](const explore::Row& row) {
+            return row.type == before.type && row.attribute("info") == before.attribute("info");
+        });
+        list_.SetItemNum(static_cast<int>(rows_.size()),
+                         found == rows_.end() ? 0 : static_cast<int>(found - rows_.begin()),
+                         paf::FrameClock::Current());
+        if (has_focus) list_.FocusIn(paf::FrameClock::Current());
+    }
+
     // Calls `push` with the row that was chosen.
     void OnPush(void (*push)(const explore::Row&)) {
         list_.on_push = [this, push](bool repeat) {
@@ -182,6 +200,9 @@ private:
 
 std::vector<std::unique_ptr<TopView>> g_views;
 TopView* g_users = nullptr;  // one of them
+// The categories that depend on PSN, with their files.
+std::map<std::string, TopView*> g_online;
+std::optional<int> g_watch;
 
 explore::Console DescribeConsole() {
     explore::Console console;
@@ -192,6 +213,13 @@ explore::Console DescribeConsole() {
                                       .avatar = user.avatar,
                                       .logged_in = user.id == users->logged_in()});
         }
+    }
+    if (const np::Service* const service = np::Service::Current()) {
+        console.has_account = service->has_account();
+        console.signing_in = service->status() == np::Status::SigningIn;
+        console.signed_in = service->status() == np::Status::SignedIn;
+        console.friends = service->friends();
+        console.messages = service->messages();
     }
     return console;
 }
@@ -259,6 +287,31 @@ void PushUser(const explore::Row& row) {
     Ask("msg_login_ask", id);
 }
 
+// 0x184B0C, by way of 0x182E04, which says what each kind of row needs: plugin 0x23 to
+// sign in, and 0x22 to make an account.
+void PushSignIn(const explore::Row& row) {
+    if (row.type != "x-xmb/xmlnpsignup" || row.attribute("info") != "regcam_reg") return;
+    const auto* const modules = xmb::Get<xmb::ModuleInterface>(xmb::kModuleInterface);
+    const auto account = row.attribute("account");
+    if (account == "yes" && modules) {
+        modules->load(
+            xmb::kNpSignIn,
+            [](bool ok, const void*) {
+                const paf::View* const view = ok ? paf::View::Find("npsignin_plugin") : nullptr;
+                if (view) {
+                    static_cast<const npsignin::Interface*>(
+                        view->GetInterface(npsignin::kInterface))
+                        ->open();
+                }
+            },
+            nullptr);
+    } else if (account.empty()) {
+        paf::Log("explore_plugin: signing up needs regcam_plugin, which is not implemented");
+    } else if (account == "signed_in") {
+        paf::Log("explore_plugin: account management is not implemented");
+    }
+}
+
 void LoadCategory(paf::PhXmBar& bar, int index, Files& files) {
     const auto category = std::ranges::find(kCategories, bar.list_name(index), &Category::list);
     if (category == std::end(kCategories)) return;
@@ -270,12 +323,32 @@ void LoadCategory(paf::PhXmBar& bar, int index, Files& files) {
         g_users = g_views.back().get();
         g_users->OnPush(PushUser);
     }
+    if (category->list == "list_psn" || category->list == "list_friend") {
+        g_online[std::string(url)] = g_views.back().get();
+        g_views.back()->OnPush(PushSignIn);
+    }
     g_views.back()->Fill(explore::ReadCategory(url, load, DescribeConsole()));
+}
+
+// When the user has signed in or out.
+void ShowOnline() {
+    const paf::View* const xmb = paf::View::Find("xmb_plugin");
+    const auto* const bar = xmb ? dynamic_cast<paf::PhXmBar*>(xmb->FindWidget("xmenu")) : nullptr;
+    Files files;
+    const auto load = [&](std::string_view name) { return files.Load(name); };
+    for (const auto& [url, view] : g_online) {
+        const bool focused = bar && paf::PhWidget::Focused() == bar && &bar->items(bar->current()) == &view->list();
+        view->Refresh(explore::ReadCategory(url, load, DescribeConsole()), focused);
+    }
 }
 
 void Load(paf::PhXmBar& bar) {
     Files files;
     g_users = nullptr;
+    g_online.clear();
+    if (np::Service* const service = np::Service::Current(); service && !g_watch) {
+        g_watch = service->Watch(ShowOnline);
+    }
     g_views.clear();
     LoadCategory(bar, bar.current(), files);
     for (int i = bar.count(); i-- > 0;) {
@@ -306,7 +379,12 @@ paf::ViewCallbacks g_callbacks{
     .start = nullptr,
     .unknown2 = nullptr,
     .stop = [](paf::View*) {
+        if (np::Service* const service = np::Service::Current(); service && g_watch) {
+            service->Unwatch(*g_watch);
+        }
+        g_watch.reset();
         g_users = nullptr;
+        g_online.clear();
         g_views.clear();
         g_view = nullptr;
     },

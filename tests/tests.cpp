@@ -1440,6 +1440,22 @@ void TestEditBox(const std::filesystem::path& firmware, const paf::LayoutTable& 
     EXPECT(box.caret_shown() && box.Insert(u'd') && box.shown() == u"****");
     box.EndEdit(true);
     EXPECT(!box.caret_shown() && box.text() == u"abcd");
+
+    // The box is where the anchor puts it: this one around its position, and on the page
+    // for signing in the ID above and the password below.
+    const auto top = [&](const paf::PhEditBox& drawn) {
+        std::vector<gfx::Draw> draws;
+        paf::DrawContext context{draws, 1920, 1080, {}, {}, {}};
+        drawn.DrawAt(context, {});
+        return drawn.corner().y - drawn.position().y;
+    };
+    EXPECT(top(box) == box.height() * 0.5f);
+    const auto pages = paf::Rco::Parse(ReadFile(firmware / "vsh/resource/npsignin_plugin.rco"));
+    for (const auto& [name, up] : {std::pair{"edit_box_npsignin_id_email", 30.0f},
+                                   {"edit_box_npsignin_password", 0.0f}}) {
+        const auto* const found = pages ? pages->Find(paf::Rco::EditBox, name) : nullptr;
+        EXPECT(found && top(paf::PhEditBox(*found, table)) == up);
+    }
 }
 
 void TestMask(const std::filesystem::path& firmware) {

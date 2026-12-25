@@ -120,7 +120,7 @@ void PhText::SetText(std::u16string text) {
     extent_.y = count * size_ + (count - 1.0f) * spacing_;
 
     // From the edge of the box that the lines keep to, to the widget's position.
-    const float width = box_.x > 0.0f ? box_.x : extent_.x;
+    const float width = box_.x > 0.0f && side != anchor::Block ? box_.x : extent_.x;
     const auto from_left = [&](int which) {
         return which == anchor::Left ? 0.0f : which == anchor::Right ? width : width * 0.5f;
     };

@@ -57,15 +57,27 @@ public:
     const PhText& text() const { return text_; }
     // Shows the glow although something else has the focus, such as a dialog.
     void SetLit(bool lit) { lit_ = lit; }
-    // An image instead of words.
+    // An image behind the words, or instead of them.
     void SetTexture(const View::LoadedTexture& texture) { texture_ = texture; }
+    // One below that image, and one over it that pulses with the focus. With the second
+    // one the words do not glow. 0xB90FF595 of paf.
+    void SetShadowTexture(const View::LoadedTexture& texture) { shadow_ = texture; }
+    void SetFocusTexture(const View::LoadedTexture& texture) { focus_ = texture; }
+    // Of the images, which are otherwise as large as they are in the file.
+    void SetSize(const Vec3& size) { size_ = size; }
+    const Vec3& size() const { return size_; }
+    // How the image and the focus are cut. Style 0x22.
+    void SetParts(const Parts& parts) { parts_ = parts; }
+    void SetTextColour(const std::array<float, 4>& colour) { text_.SetColour(colour); }
 
     void Update(const FrameClock& clock) override;
     void DrawAt(DrawContext& context, const Vec3& at) const override;
 
 private:
     PhText text_;
-    std::optional<View::LoadedTexture> texture_;
+    std::optional<View::LoadedTexture> texture_, shadow_, focus_;
+    Vec3 size_;
+    Parts parts_;
     bool lit_ = false;
 };
 

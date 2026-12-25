@@ -12,6 +12,7 @@ constexpr float kPulseMs = 600.0f;  // of the focus image, one way
 // glow reaches past them. 0x3E573C and 0x3E4CE8.
 constexpr std::uint32_t kTextY = 0xE4, kGlowX = 0xE5, kGlowY = 0xE6;
 constexpr std::uint32_t kTextSize = 0x14;
+constexpr std::uint32_t kShadowX = 0xE9, kShadowY = 0xEA;  // 0x3E77CC
 constexpr std::uint32_t kFieldY = 0xFF;  // 0x3E95DC
 constexpr float kFieldMargin = 0.5f;     // of the text size, on both sides together
 // 0x396A0C.
@@ -95,11 +96,22 @@ void PhButton::Update(const FrameClock& clock) {
 void PhButton::DrawAt(DrawContext& context, const Vec3& at) const {
     const float above = std::exchange(context.alpha, context.alpha * alpha.value());
     const Vec3 from{at.x + position().x, at.y + position().y, at.z + position().z};
-    if (texture_) {
-        DrawSprite(context, texture_->id, from, texture_->size, {1.0f, 1.0f, 1.0f, 1.0f});
+    const bool lit = (lit_ || focused()) && pulse() * context.alpha >= kMinAlpha;
+    const auto draw = [&](const View::LoadedTexture& texture, float opacity) {
+        DrawParts(context, texture.id, texture.size, parts_, from,
+                  size_.x > 0.0f ? size_ : texture.size, {1.0f, 1.0f, 1.0f, opacity});
+    };
+    // 0x3E863C. The shadow is never cut.
+    if (shadow_) {
+        const LayoutTable& table = LayoutTable::Current();
+        DrawSoftened(context, shadow_->id,
+                     {from.x + table.Grid(kShadowX), from.y + table.Grid(kShadowY), from.z},
+                     size_.x > 0.0f ? size_ : shadow_->size, {1.0f, 1.0f, 1.0f, 1.0f});
     }
-    // 0x3E4CE8.
-    if ((lit_ || focused()) && pulse() * context.alpha >= kMinAlpha) {
+    if (texture_) draw(*texture_, 1.0f);
+    if (focus_ && lit) draw(*focus_, pulse());
+    // 0x3E403C.
+    if (!focus_ && lit) {
         if (const auto glow = DefaultTexture("tex_default_text_focus")) {
             const LayoutTable& table = LayoutTable::Current();
             const Vec3& words = text_.extent();
@@ -237,9 +249,17 @@ void PhEditBox::DrawAt(DrawContext& context, const Vec3& at) const {
     const float above = std::exchange(context.alpha, context.alpha * alpha.value());
     const Vec3 from{at.x + position().x, at.y + position().y, at.z + position().z};
     const float margin = text_.size() * kFieldMargin;
-    corner_ = {from.x - text_.box().x * 0.5f, from.y, from.z};
+    const int side = text_.anchor() & 0x0F, end = text_.anchor() & 0xF0;
+    corner_ = {from.x - (side == anchor::Left    ? 0.0f
+                         : side == anchor::Right ? text_.box().x
+                                                 : text_.box().x * 0.5f),
+               from.y + (end == anchor::Top      ? 0.0f
+                         : end == anchor::Bottom ? height()
+                                                 : height() * 0.5f),
+               from.z};
     const Vec3 size{text_.box().x + margin, height() + margin, 0.0f};
-    const Vec3 centre{from.x, from.y + LayoutTable::Current().Grid(kFieldY), from.z};
+    const Vec3 centre{corner_.x + text_.box().x * 0.5f,
+                      corner_.y - height() * 0.5f + LayoutTable::Current().Grid(kFieldY), from.z};
     const std::array white{1.0f, 1.0f, 1.0f, 1.0f};
     constexpr Parts kBoth{.x = true, .y = true};
     if (const auto field = DefaultTexture("tex_default_text_field")) {

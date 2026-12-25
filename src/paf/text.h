@@ -49,6 +49,7 @@ public:
     void SetSize(float size) { size_ = size; }
     // Where the box is; the lines are aligned to it unless SetAlignment says otherwise.
     void SetAnchor(std::uint16_t anchor) { anchor_ = anchor; }
+    std::uint16_t anchor() const { return anchor_; }
     // Of the lines inside the box (style 0x31): one of anchor::Centre, Left and Right.
     void SetAlignment(std::uint16_t alignment) { alignment_ = alignment; }
     // The box. Without a width it is as wide as the text, and without a height

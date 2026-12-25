@@ -27,12 +27,15 @@ public:
     bool AddFolder(std::string_view path);
     bool AddInt(std::string_view path, std::uint32_t value);
     bool AddString(std::string_view path, std::string_view value);
+    // The folders above a key, as far as they are missing. 0x488DE8.
+    void AddFolders(std::string_view path);
 
     // False if there is no such key, or the value does not fit. 0x514AFC.
     bool SetInt(std::string_view path, std::uint32_t value);
     bool SetString(std::string_view path, std::string_view value);
 
     bool Has(std::string_view path) const;
+    std::vector<std::string> Paths() const;  // of every key
     // An error for a key that is missing or of another type. 0x514C04.
     std::expected<std::uint32_t, std::string> GetInt(std::string_view path) const;
     std::expected<std::string, std::string> GetString(std::string_view path) const;

@@ -1,0 +1,214 @@
+#include "paf/controls.h"
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
+namespace paf {
+namespace {
+
+constexpr float kPulseMs = 600.0f;  // of the focus image, one way
+// Layout ids of a button: how far its words are above its middle, and how far the
+// glow reaches past them. 0x3E573C and 0x3E4CE8.
+constexpr std::uint32_t kTextY = 0xE4, kGlowX = 0xE5, kGlowY = 0xE6;
+constexpr std::uint32_t kTextSize = 0x14;
+constexpr std::uint32_t kFieldY = 0xFF;  // 0x3E95DC
+constexpr float kFieldMargin = 0.5f;     // of the text size, on both sides together
+// 0x396A0C.
+constexpr float kCaretWidth = 2.0f, kCaretExtra = 4.0f, kCaretFrames = 30.0f;
+
+PhEditBox* g_editing = nullptr;
+
+bool IsArrow(Keycode code) { return code >= Keycode::Up && code <= Keycode::Right; }
+
+// A white pixel for the caret.
+std::optional<gfx::TextureId> White() {
+    static const auto texture = CreateTexture({1, 1, 1, {0xFF, 0xFF, 0xFF, 0xFF}});
+    return texture;
+}
+
+}  // namespace
+
+std::optional<View::LoadedTexture> DefaultTexture(std::string_view name) {
+    View* const system = View::Find("system_plugin");
+    return system ? system->Texture(name) : std::nullopt;
+}
+
+void PhControl::OnFocusIn() {
+    pulse_ms_ = 0.0f;
+    if (on_focus_in) on_focus_in();
+}
+
+void PhControl::OnFocusOut() {
+    if (on_focus_out) on_focus_out();
+}
+
+void PhControl::Update(const FrameClock& clock) {
+    alpha.Update(clock);
+    pulse_ms_ += clock.GetFrameTime() * 1000.0f;
+    const float at = std::fmod(pulse_ms_ / kPulseMs, 2.0f);
+    pulse_ = at > 1.0f ? 2.0f - at : at;
+    UpdateChildren(clock);
+}
+
+void PhControl::OnKeycode(const KeyEvent& event, const FrameClock&) {
+    if (!event.pressed) return;
+    if (event.code == Keycode::Decide) {
+        if (event.repeat) return;
+        View::PlayDefaultSound(DefaultSound::ControlPush);
+        if (on_push) on_push(event.repeat);
+    } else if (IsArrow(event.code)) {
+        if (const auto move = on_move.find(event.code); move != on_move.end()) {
+            // The handler may delete this.
+            const auto call = move->second;
+            call();
+        } else if (on_leave) {
+            on_leave(event.code);
+        }
+    }
+}
+
+PhButton::PhButton(const Rco::Node& node, const LayoutTable& table)
+    : PhControl(node, table), text_(node.name + "_text") {
+    text_.SetSize(table.Grid(kTextSize));
+    text_.SetPosition({0.0f, table.Grid(kTextY), 0.0f});
+    text_.SetShadow(kTextShadow, kTextShadowGrey);
+}
+
+PhButton::PhButton(std::string name) : PhControl(std::move(name)), text_(this->name() + "_text") {
+    const LayoutTable& table = LayoutTable::Current();
+    text_.SetSize(table.Grid(kTextSize));
+    text_.SetPosition({0.0f, table.Grid(kTextY), 0.0f});
+    text_.SetShadow(kTextShadow, kTextShadowGrey);
+}
+
+void PhButton::Update(const FrameClock& clock) {
+    PhControl::Update(clock);
+    text_.Update(clock);
+}
+
+void PhButton::DrawAt(DrawContext& context, const Vec3& at) const {
+    const float above = std::exchange(context.alpha, context.alpha * alpha.value());
+    const Vec3 from{at.x + position().x, at.y + position().y, at.z + position().z};
+    if (texture_) {
+        DrawSprite(context, texture_->id, from, texture_->size, {1.0f, 1.0f, 1.0f, 1.0f});
+    }
+    // 0x3E4CE8.
+    if ((lit_ || focused()) && pulse() * context.alpha >= kMinAlpha) {
+        if (const auto glow = DefaultTexture("tex_default_text_focus")) {
+            const LayoutTable& table = LayoutTable::Current();
+            const Vec3& words = text_.extent();
+            DrawParts(context, glow->id, glow->size, {.x = true}, from,
+                      {words.x + 2.0f * table.Grid(kGlowX), words.y + 2.0f * table.Grid(kGlowY),
+                       0.0f},
+                      {1.0f, 1.0f, 1.0f, pulse()});
+        }
+    }
+    text_.DrawAt(context, from);
+    context.alpha = above;
+}
+
+PhEditBox::PhEditBox(const Rco::Node& node, const LayoutTable& table)
+    : PhControl(node, table), text_(node, table) {
+    text_.SetWrap(false);
+    text_.SetPosition({});
+}
+
+PhEditBox::~PhEditBox() {
+    if (g_editing == this) g_editing = nullptr;
+}
+
+PhEditBox* PhEditBox::Editing() { return g_editing; }
+
+void PhEditBox::Show() {
+    text_.SetText(hidden_ ? std::u16string(value_.size(), u'*') : value_);
+    caret_frames_ = 0.0f;
+}
+
+void PhEditBox::SetText(std::u16string text) {
+    value_ = std::move(text);
+    if (limit_ != 0 && value_.size() > limit_) value_.resize(limit_);
+    Show();
+}
+
+void PhEditBox::SetHidden(bool hidden) {
+    hidden_ = hidden;
+    Show();
+}
+
+void PhEditBox::BeginEdit() {
+    if (g_editing) return;
+    g_editing = this;
+    before_ = value_;
+    caret_frames_ = 0.0f;
+}
+
+void PhEditBox::EndEdit(bool keep) {
+    if (g_editing != this) return;
+    g_editing = nullptr;
+    if (!keep) SetText(before_);
+    // It may close the page.
+    if (const auto call = on_edit_end) call(keep);
+}
+
+void PhEditBox::Type(char16_t character) {
+    if (g_editing != this) return;
+    if (character == 8) {
+        if (value_.empty()) return;
+        value_.pop_back();
+        // Both halves of a character outside the first 65536.
+        if (!value_.empty() && value_.back() >= 0xD800 && value_.back() < 0xDC00) value_.pop_back();
+        return Show();
+    }
+    if (character == 13) return EndEdit(true);
+    if (character == 27) return EndEdit(false);
+    if (character < 32 || character == 127 || (limit_ != 0 && value_.size() >= limit_)) return;
+    value_.push_back(character);
+    Show();
+}
+
+void PhEditBox::OnKeycode(const KeyEvent& event, const FrameClock& clock) {
+    if (g_editing != this) return PhControl::OnKeycode(event, clock);
+    if (!event.pressed || event.repeat) return;
+    if (event.code == Keycode::Decide || event.code == Keycode::Start) EndEdit(true);
+    if (event.code == Keycode::Cancel) EndEdit(false);
+}
+
+void PhEditBox::Update(const FrameClock& clock) {
+    PhControl::Update(clock);
+    text_.Update(clock);
+    caret_frames_ = std::fmod(caret_frames_ + clock.elapsed_frames(), 2.0f * kCaretFrames);
+}
+
+// 0x3E95DC.
+void PhEditBox::DrawAt(DrawContext& context, const Vec3& at) const {
+    const float above = std::exchange(context.alpha, context.alpha * alpha.value());
+    const Vec3 from{at.x + position().x, at.y + position().y, at.z + position().z};
+    const float margin = text_.size() * kFieldMargin;
+    const float height = text_.box().y > 0.0f ? text_.box().y : text_.size();
+    const Vec3 size{text_.box().x + margin, height + margin, 0.0f};
+    const Vec3 centre{from.x, from.y + LayoutTable::Current().Grid(kFieldY), from.z};
+    const std::array white{1.0f, 1.0f, 1.0f, 1.0f};
+    constexpr Parts kBoth{.x = true, .y = true};
+    if (const auto field = DefaultTexture("tex_default_text_field")) {
+        DrawParts(context, field->id, field->size, kBoth, centre, size, white);
+    }
+    const bool editing = g_editing == this;
+    if (focused() && !editing && pulse() * context.alpha >= kMinAlpha) {
+        if (const auto focus = DefaultTexture("tex_default_text_field_focus")) {
+            DrawParts(context, focus->id, focus->size, kBoth, centre, size,
+                      {1.0f, 1.0f, 1.0f, pulse()});
+        }
+    }
+    text_.DrawAt(context, from);
+    if (editing && caret_frames_ < kCaretFrames) {
+        if (const auto dot = White()) {
+            const float x = from.x - text_.box().x * 0.5f + text_.extent().x - 1.0f;
+            DrawSprite(context, *dot, {x, centre.y, from.z},
+                       {kCaretWidth, text_.size() + kCaretExtra, 0.0f}, white);
+        }
+    }
+    context.alpha = above;
+}
+
+}  // namespace paf

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iterator>
+#include <string>
 
 namespace platform {
 namespace {
@@ -32,9 +33,12 @@ std::optional<std::filesystem::path> PathResolver::Resource(std::string_view pat
 }
 
 std::optional<std::filesystem::path> PathResolver::Writable(std::string_view path) const {
-    const auto relative = FlashRelative(path, "/dev_flash2/");
-    if (!relative) return std::nullopt;
-    return modules_ / "dev_flash2" / *relative;
+    for (const char* const device : {"dev_flash2", "dev_hdd0"}) {
+        if (const auto relative = FlashRelative(path, std::string("/") + device + "/")) {
+            return modules_ / device / *relative;
+        }
+    }
+    return std::nullopt;
 }
 
 std::expected<std::vector<std::uint8_t>, std::string> PathResolver::Read(

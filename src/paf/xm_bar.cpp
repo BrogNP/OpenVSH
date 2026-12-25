@@ -83,6 +83,7 @@ PhXmBar::PhXmBar(const Rco& rco, const Rco::Node& node, const LayoutTable& table
       gap_right_(table.Factor(12)),
       depth_x_(table.Factor(22)),
       depth_y_(table.Factor(26)),
+      near_(table.Factor(25)),
       label_y_(table.Grid(kLabelY)),
       label_size_(table.Grid(kLabelSize)) {
     // The node also stores a list count at 0x58. The firmware creates that many
@@ -170,7 +171,8 @@ void PhXmBar::Scroll(int step, float duration_ms, const FrameClock& clock) {
 void PhXmBar::SetDepth(int depth, float duration_ms, const FrameClock& clock) {
     const float d = static_cast<float>(depth) + (depth > 1 ? 0.5f : 0.0f);
     const float shown = depth == 0 ? 1.0f : 0.0f;
-    shift_.MoveTo({depth_x_ * d, 0.0f, 0.0f}, duration_ms, clock);
+    target_x_ = depth_x_ * d;
+    shift_.MoveTo({target_x_, 0.0f, target_z_}, duration_ms, clock);
     top_label_alpha_.MoveTo(shown, duration_ms, clock);
     lists_[current_].items->SetLabelAlpha(shown, duration_ms, clock);
     for (int i = 0; i < count(); ++i) {
@@ -183,14 +185,24 @@ void PhXmBar::SetDepth(int depth, float duration_ms, const FrameClock& clock) {
     }
 }
 
-void PhXmBar::SetFade(float alpha, float duration_ms, const FrameClock& clock) {
+void PhXmBar::SetNear(float steps, float duration_ms, const FrameClock& clock, float delay_ms) {
+    target_z_ = near_ * steps;
+    const Vec3 target{target_x_, 0.0f, target_z_};
+    if (duration_ms <= 0.0f) {
+        shift_.Set(target);
+    } else {
+        shift_.MoveTo(target, duration_ms, clock, Curve::Damp, delay_ms);
+    }
+}
+
+void PhXmBar::SetFade(float alpha, float duration_ms, const FrameClock& clock, float delay_ms) {
     fade_target_ = alpha;
     fade_from_ = fade_;
     if (duration_ms <= 0.0f) {
         fade_ = alpha;
         fade_timer_.reset();
     } else {
-        fade_timer_.emplace(clock, duration_ms, 0.0f, Curve::Damp);
+        fade_timer_.emplace(clock, duration_ms, delay_ms, Curve::Damp);
     }
     lists_[current_].items->SetShown(alpha > 0.0f, duration_ms, clock);
 }
@@ -249,7 +261,7 @@ Vec3 PhXmBar::ListPosition(int index) const {
     const Vec3& list = lists_[index].position.value();
     const Vec3& origin = origin_.value();
     return {position().x + shift_.value().x + origin.x + list.x,
-            position().y + origin.y + list.y, list.z};
+            position().y + origin.y + list.y, shift_.value().z + list.z};
 }
 
 Vec3 PhXmBar::LabelPosition(int index) const {

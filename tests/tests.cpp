@@ -10,6 +10,7 @@
 #include "custom_render_plugin/wave.h"
 #include "cxml/qrc.h"
 #include "explore_plugin/category.h"
+#include "gfx/renderer.h"
 #include "paf/font.h"
 #include "paf/gim.h"
 #include "paf/job.h"
@@ -23,18 +24,24 @@
 #include "paf/sound.h"
 #include "paf/text.h"
 #include "paf/timer.h"
+#include "paf/unicode.h"
 #include "paf/view.h"
 #include "paf/xm_bar.h"
 #include "paf/xm_list.h"
 #include "paf_ext/ac3.h"
+#include "platform/crypto.h"
 #include "platform/path_resolver.h"
+#include "pup/keys.h"
+#include "pup/pup.h"
 #include "raf/player.h"
 #include "sysconf_plugin/setting_page.h"
 #include "sysconf_plugin/sound_config.h"
+#include "sysconf_plugin/theme_config.h"
 #include "vsh/date_time.h"
 #include "xmbml/xmbml.h"
 #include "xmw/registry.h"
 #include "xsetting/settings.h"
+#include "xuser/users.h"
 
 #include <algorithm>
 #include <array>
@@ -207,7 +214,7 @@ void TestDateTime() {
 // The rectangles that DrawParts makes: centre and size in pixels, then the region.
 void TestParts() {
     gfx::DrawList draws;
-    paf::DrawContext context{draws, 1920, 1080, {}, {}};
+    paf::DrawContext context{draws, 1920, 1080, {}, {}, {}};
     const paf::Vec3 image{24.0f, 24.0f, 0.0f};
     const auto rectangle = [&](std::size_t i) {
         std::array<float, 16> values;
@@ -288,6 +295,8 @@ void TestPaths() {
     EXPECT(!paths.Resource("/dev_hdd0/x"));
     EXPECT(!paths.Resource("/dev_flash2/etc/xRegistry.sys"));
     EXPECT(paths.Writable("/dev_flash2/etc") == std::filesystem::path("bin") / "dev_flash2/etc");
+    EXPECT(paths.Writable("/dev_hdd0/home") == std::filesystem::path("bin") / "dev_hdd0/home");
+    EXPECT(!paths.Writable("/dev_hdd0/../x"));
     EXPECT(!paths.Writable("/dev_flash/vsh"));
     EXPECT(!paths.Writable("/dev_flash2/../dev_flash/vsh"));
     EXPECT(!paths.Module("/dev_flash/vsh/etc/version.txt"));
@@ -366,6 +375,58 @@ void TestSettings() {
     EXPECT(std::filesystem::file_size(etc / "xRegistry.sys.val") == 8);
     EXPECT(std::filesystem::file_size(file) == 0x40000);
     std::filesystem::remove_all(etc);
+}
+
+void TestUtf16() {
+    EXPECT(paf::Utf16("User") == u"User");
+    EXPECT(paf::Utf16("\xC3\xA9\xE2\x96\xA0\xF0\x9F\x8E\xAE") == u"\u00E9\u25A0\U0001F3AE");
+    for (const char* const bad : {"\x80", "\xC3", "\xC0\x80", "\xED\xA0\x80", "\xFF", "\xC3x"}) {
+        EXPECT(!paf::Utf16(bad));
+    }
+}
+
+void TestUsers() {
+    using xuser::Id;
+    const auto root = std::filesystem::temp_directory_path() / "openvsh_tests_users";
+    const auto home = root / "home";
+    std::filesystem::remove_all(root);
+    {
+        xsetting::Settings settings(root / "etc");
+        xuser::Users users(settings, home);
+        EXPECT(users.list().empty() && users.LoginAtStart() == 0 && !users.Find(0));
+        EXPECT(users.Create("User", "/a.png") == 1u);
+        EXPECT(users.LoginAtStart() == 1 && !users.GetInt(0, Id::Colour) && !users.Login(2));
+        EXPECT(users.Login(1) && !users.Login(1) && users.logged_in() == 1);
+        EXPECT(users.GetInt(0, Id::Colour) == 0u && users.SetInt(0, Id::Colour, 5));
+        std::ifstream name(home / "00000001/localusername", std::ios::binary);
+        EXPECT((std::string{std::istreambuf_iterator<char>(name), {}}) == "User");
+        EXPECT(std::filesystem::is_directory(home / "00000001/savedata"));
+
+        const xmw::Registry& registry = settings.registry();
+        const std::string user = "/setting/user/00000001";
+        EXPECT(registry.Has(user) && registry.Has(user + "/netshare.bX/flickr"));
+        EXPECT(registry.GetInt(user + "/keyboard/type") == 0x10u);
+        EXPECT(registry.GetInt("/setting/user/lastLoginUserId") == 1u);
+        EXPECT(registry.GetInt("/setting/user/lastCreatedUserId") == 1u);
+    }
+    // They are still there the next time.
+    xsetting::Settings settings(root / "etc");
+    xuser::Users users(settings, home);
+    EXPECT(users.list().size() == 1 && users.list()[0].name == "User");
+    EXPECT(users.list()[0].avatar == "/a.png" && users.GetInt(1, Id::Colour) == 5u);
+    // A name that is too long loses its last letter whole.
+    EXPECT(users.Create(std::string(63, 'a') + "\xC3\xA9", "") == 2u);
+    EXPECT(users.Find(2) && users.Find(2)->name == std::string(63, 'a'));
+    EXPECT(users.LoginAtStart() == 0);  // two, and none chosen
+    while (users.list().size() < xuser::Users::kMaxUsers) {
+        if (!users.Create("x", "")) break;
+    }
+    // The registry has room for 11, and what did not fit leaves nothing behind.
+    EXPECT(users.list().size() == 11 && !users.Create("x", ""));
+    EXPECT(!settings.registry().Has("/setting/user/00000012"));
+    EXPECT(!std::filesystem::exists(home / "00000012"));
+    EXPECT(xmw::Registry::Parse(settings.registry().Serialize()).has_value());
+    std::filesystem::remove_all(root);
 }
 
 void TestDamagedRco() {
@@ -859,11 +920,7 @@ void TestStatusStrip(const std::filesystem::path& firmware, const paf::Rco& xmb,
 
 void TestSystemColour() {
     const auto at = [](int month, int day, int hour) {
-        std::tm time{};
-        time.tm_mon = month - 1;
-        time.tm_mday = day;
-        time.tm_hour = hour;
-        return custom_render::SystemColourAt(time);
+        return custom_render::SystemColourAt(static_cast<float>(hour) / 24.0f, month, day);
     };
     EXPECT(Near(at(12, 1, 12)[0], 0.70f) && Near(at(12, 1, 12)[2], 0.28f));
     EXPECT(Near(at(12, 31, 12)[0], 0.70f - 0.06f * 30.0f / 31.0f));
@@ -910,6 +967,21 @@ void TestSoundConfig(const std::filesystem::path& firmware) {
         const auto value = node ? rco->TextOf(1, *node) : std::unexpected(std::string());
         return value ? *value : std::u16string(u"?");
     };
+    // Theme Settings, and the panel that its colours are in.
+    const auto theme = [&](const paf::Rco::Node* node, std::size_t offset) {
+        const std::string name = node ? rco->EventName(*node, offset) : "";
+        return std::ranges::any_of(sysconf::ThemeConfigEvents(), [&](const auto& event) {
+            return name == "native:/" + std::string(event.name);
+        });
+    };
+    const auto* const theme_page = rco->Find(paf::Rco::Page, "page_theme_config");
+    const auto* const theme_list = rco->Find(paf::Rco::XmList, "xlist_theme_config");
+    const auto* const colours =
+        rco->Find(paf::Rco::MenuList, "plane_menu0_center_LowerMenu");
+    for (const std::size_t offset : {0x04, 0x0C, 0x1C}) EXPECT(theme(theme_page, offset));
+    for (const std::size_t offset : {0x38, 0x5C, 0x64, 0x74}) EXPECT(theme(theme_list, offset));
+    EXPECT(theme(rco->Find(paf::Rco::Page, "page_optionmenu"), 0x0C));
+    EXPECT(theme(colours, 0x80) && theme(colours, 0x88));
     EXPECT(text("item_sound_config_operation_sound_off") == u"Off");
     EXPECT(text("item_sound_config_operation_sound_on") == u"On");
 }
@@ -1146,6 +1218,17 @@ void TestCategoryRows(const std::filesystem::path& firmware) {
     const auto short_type = [](const explore::Row& row) {
         return row.type.substr(row.type.find('/') + 1);
     };
+    explore::Console people;
+    people.people = {{.id = "1", .name = "User", .avatar = "", .logged_in = true},
+                     {.id = "2", .name = "Two", .avatar = "", .logged_in = false}};
+    const auto users = explore::ReadCategory("category_user.xml#root", load, people);
+    EXPECT(users.size() == 3 && users[1].rows.size() == 1 && users[2].rows.size() == 2);
+    if (users.size() == 3 && users[2].rows.size() == 2) {
+        EXPECT(users[1].rows[0].attribute("id").empty());
+        EXPECT(users[2].rows[0].attribute("name") == "User");
+        EXPECT(users[2].rows[0].attribute("logged_in") == "1");
+        EXPECT(users[2].rows[1].attribute("logged_in").empty());
+    }
     for (const auto& category : expected) {
         const auto segments = explore::ReadCategory(
             std::format("category_{}.xml#root", category.name), load, explore::Console{});
@@ -1293,6 +1376,29 @@ void TestScene(const std::filesystem::path& firmware) {
         for (int tap = 1; tap < GlareWeights::kTaps; ++tap) sum += 2.0f * glare.blur[tap][channel];
         EXPECT(Near(sum, 1.0f));
     }
+
+    // The user's colour is noon on the first of its month, over a second.
+    const std::tm night = Date(8, 15, 23);
+    const auto advance = [&](float seconds) {
+        for (float t = 0.0f; t < seconds; t += kFrame) scene.Advance(kFrame, night);
+    };
+    advance(2.5f);
+    EXPECT(scene.moment().month == 8 && scene.cycle_day_fraction() > 0.9f);
+    scene.SetColour(5, night);
+    EXPECT(scene.moment().month == 5 && scene.moment().day == 1);
+    EXPECT(scene.moment().day_fraction == 0.5f && scene.moment().seconds == 1.0f);
+    EXPECT(!Near(scene.settings()[Param::Exposure], day[Param::Exposure], 1e-3f));
+    advance(2.5f);
+    EXPECT(Near(scene.settings()[Param::Exposure], day[Param::Exposure], 1e-3f));
+    EXPECT(scene.moment().month == 5);
+    scene.SetColour(13, night);
+    EXPECT(scene.moment().month == 8);
+    // It waits for the start to end.
+    Scene starting(*sets, night);
+    starting.SetColour(5, night);
+    EXPECT(starting.moment().month == 8);
+    for (int i = 0; i < 7 * 60; ++i) starting.Advance(kFrame, night);
+    EXPECT(starting.moment().month == 5);
 
     // A flat sheet in place of the firmware's own start, which is not in dev_flash.
     Wave::Start start{};
@@ -1518,6 +1624,14 @@ void TestColdBootAnimation(const std::filesystem::path& firmware) {
 }
 
 void TestFirmware(const std::filesystem::path& firmware) {
+    {
+        std::ifstream file(firmware / "vsh/module/custom_render_plugin.sprx", std::ios::binary);
+        const pup::Bytes self{std::istreambuf_iterator<char>(file), {}};
+        const auto table = pup::ReadModule(self, 0x97C18, custom_render::Wave::kStartSize,
+                                           pup::kModuleKeys);
+        EXPECT(custom_render::Wave::ReadStart(table).has_value());
+    }
+
     const auto etc = firmware / "vsh/etc";
     for (const auto& [height, spacing] :
          {std::pair{"1080", 200.0f}, {"720", 135.0f}, {"480", 80.0f}, {"272", 80.0f}}) {
@@ -1615,15 +1729,95 @@ void TestFirmware(const std::filesystem::path& firmware) {
     TestCategoryRows(firmware);
 }
 
+std::vector<std::uint8_t> Hex(std::string_view text) {
+    std::vector<std::uint8_t> out;
+    for (std::size_t i = 0; i + 1 < text.size(); i += 2) {
+        out.push_back(static_cast<std::uint8_t>(std::stoi(std::string(text.substr(i, 2)), nullptr, 16)));
+    }
+    return out;
+}
+
+template <typename Call>
+bool Throws(Call&& call) {
+    try {
+        call();
+    } catch (const std::runtime_error&) {
+        return true;
+    }
+    return false;
+}
+
+void TestCrypto() {
+    // NIST SP 800-38A F.5.1 and F.2.6, first two blocks of each.
+    const auto plain = Hex("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51");
+    auto data = Hex("874d6191b620e3261bef6864990db6ce9806f66b7970fdff8617187bb9fffdff");
+    std::array<std::uint8_t, 16> counter;
+    std::ranges::copy(Hex("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"), counter.begin());
+    const auto key = Hex("2b7e151628aed2a6abf7158809cf4f3c");
+    platform::ApplyAes128Ctr(std::span<const std::uint8_t, 16>(key), counter, data);
+    EXPECT(data == plain);
+    data = Hex("f58c4c04d6e5f1ba779eabfb5f7bfbd69cfc4e967edb808d679f777bc6702c7d");
+    const auto long_key = Hex("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4");
+    const auto iv = Hex("000102030405060708090a0b0c0d0e0f");
+    platform::DecryptAes256Cbc(std::span<const std::uint8_t, 32>(long_key),
+                               std::span<const std::uint8_t, 16>(iv), data);
+    EXPECT(data == plain);
+    // RFC 2202, case 1.
+    const std::vector<std::uint8_t> hmac_key(20, 0x0B);
+    EXPECT(std::ranges::equal(platform::HmacSha1(hmac_key, Hex("4869205468657265")),
+                              Hex("b617318655057264e28bc0b6fb378c8ef146be00")));
+}
+
+std::vector<std::uint8_t> TarOf(const std::string& name, char type, const std::string& data) {
+    std::vector<std::uint8_t> tar(512 + (data.size() + 511) / 512 * 512 + 1024);
+    std::ranges::copy(name, tar.begin());
+    std::ranges::copy(std::format("{:011o}", data.size()), tar.begin() + 124);
+    tar[156] = static_cast<std::uint8_t>(type);
+    std::ranges::copy(std::string("ustar"), tar.begin() + 257);
+    std::ranges::copy(data, tar.begin() + 512);
+    return tar;
+}
+
+void TestUpdateFile() {
+    const std::string one(64, 'A'), iv(32, '1');
+    int files = 0;
+    pup::ReadTar(TarOf("dev_flash/a.txt", '0', "hello"), [&](const pup::TarEntry& entry) {
+        ++files;
+        EXPECT(entry.name == "dev_flash/a.txt" && !entry.folder && entry.data.size() == 5);
+    });
+    EXPECT(files == 1);
+    const auto ignore = [](const pup::TarEntry&) {};
+    EXPECT(Throws([&] { pup::ReadTar(TarOf("a", '2', ""), ignore); }));  // a link
+    auto cut = TarOf("a", '0', std::string(600, 'x'));
+    cut.resize(1024);
+    EXPECT(Throws([&] { pup::ReadTar(cut, ignore); }));
+
+    // Damage must be reported, never crash.
+    const std::vector<std::uint8_t> junk(4096, 0x53);
+    EXPECT(Throws([&] { pup::Find(junk, pup::kVersion); }));
+    EXPECT(Throws([&] { pup::OpenPackage(junk, pup::kPackageKeys); }));
+    EXPECT(Throws([&] { pup::OpenPackage({}, pup::kPackageKeys); }));
+}
+
 }  // namespace
 
 // With a dev_flash folder, checks the readers against it. Otherwise runs the
 // tests that need no firmware.
+void TestWideArea() {
+    using gfx::Area;
+    EXPECT((gfx::WideArea({1920, 1080}) == Area{0, 0, 1920, 1080}));
+    EXPECT((gfx::WideArea({3440, 1440}) == Area{440, 0, 2560, 1440}));
+    EXPECT((gfx::WideArea({1920, 1200}) == Area{0, 60, 1920, 1080}));
+    EXPECT((gfx::WideArea({1366, 768}) == Area{0, 0, 1366, 768}));
+    EXPECT((gfx::WideArea({0, 0}) == Area{}));
+}
+
 int main(int argc, char** argv) {
     if (argc > 1) {
         TestFirmware(argv[1]);
     } else {
         TestFrameClock();
+        TestWideArea();
         TestNavigationCurve();
         TestTimedCurves();
         TestKeyRepeat();
@@ -1636,8 +1830,12 @@ int main(int argc, char** argv) {
         TestSelect();
         TestSettingList();
         TestPaths();
+        TestCrypto();
+        TestUpdateFile();
         TestRegistry();
         TestSettings();
+    TestUtf16();
+    TestUsers();
         TestDamagedRco();
         TestSoundOutput();
         TestDayPhases();

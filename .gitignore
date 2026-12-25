@@ -1,2 +1,24 @@
-/local/
+# Build output
 /build/
+/out/
+CMakeUserPresets.json
+
+# Local research: scripts, notes and anything taken from firmware
+/local/
+
+# Sony's files, which must never be committed
+*.PUP
+*.pup
+*.self
+*.sprx
+*.elf
+*.rco
+*.wave
+keys.txt
+
+# Editors, assistants and scripts they leave behind
+.vs/
+.vscode/
+.claude/
+__pycache__/
+/vsh.bat

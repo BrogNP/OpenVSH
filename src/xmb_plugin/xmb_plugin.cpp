@@ -119,15 +119,41 @@ void ShowIndicator() {
     xmb::indicator::Show((g_state & xmb::kVisibility) != 0 && (g_state & 0x30) == 0, kMoveMs);
 }
 
-// 0x2838. Only the depth of submenus can change so far.
+// Part of 0x2838. The numbers are from 0x17F50 on.
+void SetVisible(paf::PhXmBar& bar, bool visible, bool login) {
+    constexpr float kAway = 3.0f;
+    const paf::FrameClock& clock = paf::FrameClock::Current();
+    if (visible && login) {
+        bar.ShowFade(500.0f, clock, 240.0f);
+        bar.SetNear(kAway, 0.0f, clock);
+        bar.SetNear(0.0f, 500.0f, clock, 240.0f);
+    } else if (visible) {
+        bar.ShowFade(kMoveMs * 1.2f, clock);
+        bar.SetNear(0.0f, kMoveMs * 1.5f, clock);
+    } else if (login) {
+        bar.HideFade(380.0f, clock);
+    } else {
+        bar.HideFade(kMoveMs * 10.0f, clock);
+        bar.SetNear(kAway, kMoveMs * 1.5f, clock, 10.0f);
+    }
+}
+
+// 0x2838. Only the depth of submenus, and showing and hiding it all, exist so far.
 void SetState(unsigned value, unsigned mask) {
     paf::PhXmBar* const bar = Bar();
     const unsigned before = g_state;
     const unsigned now = (before & ~mask) | (value & mask);
     if (!bar || now == before) return;
-    if ((now ^ before) & ~xmb::kDepth) {
+    const unsigned seen = now & xmb::kVisibility;
+    if (((now ^ before) & ~(xmb::kDepth | xmb::kVisibility)) || (seen != 0 && seen != xmb::kShown)) {
         paf::Log("xmb_plugin: state {:#x} is not implemented", now);
         return;
+    }
+    if ((now ^ before) & xmb::kVisibility) {
+        SetVisible(*bar, seen != 0, (mask & xmb::kLogin) != 0);
+        g_state = (before & ~xmb::kVisibility) | seen;
+        ShowIndicator();
+        if (((now ^ before) & xmb::kDepth) == 0) return;
     }
     // The firmware tells every category. The others are out of sight.
     const paf::View* const view = paf::View::Find("category_setting_plugin");
@@ -169,7 +195,8 @@ void Show() {
     bar->SetFocus();
     paf::View::Load({.name = "explore_plugin",
                      .module = "/dev_flash/vsh/module/explore_plugin.sprx",
-                     .resource = "/dev_flash/vsh/resource/explore_plugin_full.rco"},
+                     .resource = "/dev_flash/vsh/resource/explore_plugin_full.rco",
+                     .priority = 0x31},  // 0x14990
                     [](paf::View& view) {
                         SetLabels(view);
                         const auto* explore = static_cast<const explore::Interface*>(
@@ -209,17 +236,23 @@ void Command(int command) {
 xmb::Interface g_xmb{
     .command = Command, .state = [] { return g_state; }, .set_state = SetState};
 
-// 0x1ADE0 on. These are the ones that Settings opens.
+// 0x1ADE0 on. These are the ones that Users, Settings, PSN and
+// Friends open.
 struct Module {
     int id;
     const char* name;
     int priority = 100;  // of its pages, set by functions from 0x14A1C on
+    bool alone = false;  // the XMB hides while it is there
 };
 constexpr Module kModules[] = {
+    {xmb::kUser, "user_plugin", 100, true},
     {xmb::kSysconf, "sysconf_plugin", 0x31},
     {xmb::kNetconf, "netconf_plugin", 0x32},
     {xmb::kSoftwareUpdate, "software_update_plugin", 0x62},
     {xmb::kEdy, "edy_plugin"},
+    {xmb::kFriendIm, "friendim_plugin", 0x32, true},
+    {xmb::kNpSignIn, "npsignin_plugin", 100, true},
+    {xmb::kProfile, "profile_plugin", 0x32},
 };
 
 struct Request {
@@ -231,6 +264,12 @@ std::optional<Request> g_request;  // one at a time
 const Module* FindModule(int id) {
     const auto found = std::ranges::find(kModules, id, &Module::id);
     return found == std::end(kModules) ? nullptr : &*found;
+}
+
+void Hide(bool hide) {
+    SetState(hide ? 0 : xmb::kShown, xmb::kVisibility);
+    if (paf::PhXmBar* const bar = Bar(); bar && !hide) bar->SetFocus();
+    if (hide) paf::PhWidget::ClearFocus();
 }
 
 void FinishRequest(bool ok) {
@@ -248,17 +287,24 @@ xmb::ModuleInterface g_modules{
             const Module* const module = FindModule(id);
             if (!module || g_request) return;
             g_request = {loaded, argument};
+            if (module->alone) Hide(true);
             const std::string name = module->name;
             paf::View::Load({.name = name,
                              .module = "/dev_flash/vsh/module/" + name + ".sprx",
                              .resource = "/dev_flash/vsh/resource/" + name + ".rco",
                              .priority = module->priority},
                             [](paf::View&) { FinishRequest(true); },
-                            [] { FinishRequest(false); });
+                            [] {
+                                if (paf::PhWidget::Focused() == nullptr) Hide(false);
+                                FinishRequest(false);
+                            });
         },
     .unload =
         [](int id) {
-            if (const Module* const module = FindModule(id)) paf::View::Unload(module->name);
+            const Module* const module = FindModule(id);
+            if (!module) return;
+            paf::View::Unload(module->name);
+            if (module->alone) Hide(false);
         },
 };
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "custom_render_plugin/icon_settings.h"
+#include "custom_render_plugin/scene.h"
 #include "gfx/image.h"
 #include "gfx/renderer.h"
 #include "paf/custom_render.h"
@@ -36,8 +37,8 @@ public:
     IconRenderer(gfx::Renderer& renderer, IconAssets assets);
 
     bool HasIcon(int number) const;
-    // Once a frame: the clock and the environment's rotation. 0x3FB40.
-    void BeginFrame();
+    // Once a frame: what the scene shows, and the environment's rotation. 0x3FB40.
+    void BeginFrame(const Scene& scene, float seconds);
     void Draw(paf::DrawContext& context, int number, const paf::Vec3& centre,
               const paf::Vec3& size, float alpha) const;  // 0x122C0 and 0x40CE8
 
@@ -56,6 +57,10 @@ private:
     std::map<std::string, IconSettings, std::less<>> settings_;
 
     IconSettings current_;
+    IconSettings from_;     // where the settings come from after a new colour
+    float day_ = -1.0f;     // the time of day they are for; none yet
+    float ease_ = kEaseSeconds;
+    static constexpr float kEaseSeconds = 1.0f;
     std::array<float, 3> time_colour_{};
     int frame_ = 0;  // 0xA0F24
 };

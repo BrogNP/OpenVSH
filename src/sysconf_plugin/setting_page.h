@@ -37,6 +37,8 @@ void ActivateList(paf::PhXmList& list);
 // Opens a page of options for the focused row in the panel at the side, and dims the
 // list. Nothing happens while another panel is there. 0xC4D8C and 0xCC5D0.
 void OpenOptions(paf::View& view, paf::PhXmList& list, std::string_view options);
+// The part of it that is not the panel, for rows that fill the panel themselves.
+void DimList(paf::PhXmList& list);
 // Closes it again and goes back to the list on `page`. 0xCF404, 0xCDC40, 0xA8D34.
 void CloseOptions(paf::View& view, paf::PhXmList& list, std::string_view options,
                   std::string_view page);

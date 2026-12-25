@@ -168,9 +168,7 @@ void Settings::AddMissing() {
     for (const Setting& setting : kSettings) {
         const std::string_view path = setting.path;
         if (registry_.Has(path)) continue;
-        for (auto end = path.find('/', 1); end != path.npos; end = path.find('/', end + 1)) {
-            registry_.AddFolder(path.substr(0, end));
-        }
+        registry_.AddFolders(path);
         const bool added = setting.text ? registry_.AddString(path, Text(setting))
                                         : registry_.AddInt(path, setting.id == kAtracCodec
                                                                      ? 0

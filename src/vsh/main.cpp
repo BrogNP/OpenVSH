@@ -1,4 +1,6 @@
 #include "gfx/renderer.h"
+#include "np/service.h"
+#include "paf/controls.h"
 #include "paf/custom_render.h"
 #include "paf/font.h"
 #include "paf/job.h"
@@ -11,12 +13,16 @@
 #include "paf/view.h"
 #include "paf/xm_bar.h"
 #include "platform/audio.h"
+#include "platform/console.h"
 #include "platform/local_time.h"
 #include "platform/path_resolver.h"
+#include "platform/setup.h"
 #include "platform/window.h"
+#include "vsh/firmware.h"
 #include "vsh/option_menu.h"
 #include "vsh/startup.h"
 #include "xsetting/settings.h"
+#include "xuser/users.h"
 
 #include <charconv>
 #include <chrono>
@@ -37,34 +43,47 @@ namespace {
 
 struct Options {
     std::filesystem::path firmware;
+    std::filesystem::path update;  // a PUP to install first
     int frames = 0;  // 0 runs until the window closes
     bool show_layout = false;
     bool boot_sequence = true;
+    bool sample_friends = false;
     std::string keys;
     std::optional<std::tm> time;
     std::filesystem::path sound_file;
 };
 
 constexpr const char* kUsage =
-    "usage: vsh [--firmware <4.93 dev_flash folder>] [--frames <count>] [--show-layout]\n"
+    "usage: vsh [<PS3UPDAT.PUP>] [--firmware <4.93 dev_flash folder>] [--frames <count>] [--show-layout]\n"
     "           [--keys <keys>] [--time <YYYY-MM-DDThh:mm>] [--skip-boot]\n"
-    "           [--record-sound <file>]\n"
+    "           [--record-sound <file>] [--sample-friends]\n"
     "--show-layout draws a box where each category icon belongs.\n"
     "--keys presses L, R, U, D, X (cross) and O (circle) in turn once the rows have\n"
     "loaded, for screenshots; a dot waits as long as a key.\n"
     "--time sets the clock, which decides the colours of the background.\n"
     "--skip-boot goes straight to the XMB.\n"
     "--record-sound writes what is played as raw 32-bit floats at 48 kHz, for checks.\n"
-    "Without --firmware, the folder comes from OPENVSH_FIRMWARE, then from firmware.txt\n"
-    "beside vsh.exe.";
+    "A 4.93 PUP is unpacked first and is then used from there on.\n"
+    "Without --firmware, the folder comes from OPENVSH_FIRMWARE, then from an installed\n"
+    "PUP, then from firmware.txt beside vsh.exe. With none of these, a setup window asks\n"
+    "for a PUP.";
 
 Options ParseOptions(int argc, char** argv, const std::filesystem::path& program_folder) {
     Options options;
+    bool named = false;
     if (const char* folder = std::getenv("OPENVSH_FIRMWARE")) options.firmware = folder;
     for (int i = 1; i < argc; ++i) {
         const std::string_view name = argv[i];
+        if (!name.starts_with("--") && options.update.empty()) {
+            options.update = name;
+            continue;
+        }
         if (name == "--show-layout") {
             options.show_layout = true;
+            continue;
+        }
+        if (name == "--sample-friends") {
+            options.sample_friends = true;
             continue;
         }
         if (name == "--skip-boot") {
@@ -78,6 +97,7 @@ Options ParseOptions(int argc, char** argv, const std::filesystem::path& program
         const std::string_view value = argv[++i];
         if (name == "--firmware") {
             options.firmware = value;
+            named = true;
         } else if (name == "--record-sound") {
             options.sound_file = value;
         } else if (name == "--keys") {
@@ -94,14 +114,12 @@ Options ParseOptions(int argc, char** argv, const std::filesystem::path& program
             throw std::runtime_error(kUsage);
         }
     }
-    if (options.firmware.empty()) {
-        // UTF-8, written by CMake from OPENVSH_FIRMWARE_DIR.
-        std::ifstream file(program_folder / "firmware.txt");
-        std::string line;
-        std::getline(file, line);
-        options.firmware = std::u8string(line.begin(), line.end());
+    if (!options.update.empty()) {
+        // Installed firmware is what follows, whatever OPENVSH_FIRMWARE says.
+        if (!named) options.firmware.clear();
+    } else if (options.firmware.empty()) {
+        options.firmware = vsh::FindFirmware(program_folder);
     }
-    if (options.firmware.empty()) throw std::runtime_error(kUsage);
     return options;
 }
 
@@ -161,9 +179,16 @@ int Run(const Options& options, const std::filesystem::path& program_folder) {
     if (options.time) platform::SetLocalTime(*options.time);
     const platform::PathResolver resolver(options.firmware, program_folder);
     CheckFirmware(resolver);
+    vsh::PrepareWave(resolver);
     platform::PathResolver::SetCurrent(&resolver);
     xsetting::Settings settings(*resolver.Writable("/dev_flash2/etc"));
     xsetting::Settings::SetCurrent(&settings);
+    xuser::Users users(settings, *resolver.Writable("/dev_hdd0/home"));
+    xuser::Users::SetCurrent(&users);
+    np::Offline offline;
+    np::Sample sample;
+    np::Service& service = options.sample_friends ? static_cast<np::Service&>(sample) : offline;
+    np::Service::SetCurrent(&service);
     const paf::LayoutTable layout = LoadLayout(resolver, "1080");
     paf::LayoutTable::SetCurrent(&layout);
 
@@ -227,18 +252,25 @@ int Run(const Options& options, const std::filesystem::path& program_folder) {
         if (startup.phase() == vsh::Startup::Phase::XmbShown) shown_ms += ms;
 
         jobs.Dispatch();
+        service.Update(ms);
         for (const paf::KeyEvent& event : keys.Update(
                  window->Buttons() | ScriptedButtons(options.keys, shown_ms), ms)) {
             paf::View::DispatchKey(event, clock);
         }
+        for (const char16_t character : window->TakeText()) {
+            if (paf::PhEditBox* const box = paf::PhEditBox::Editing()) box->Type(character);
+        }
+        window->SetTextInput(paf::PhEditBox::Editing() != nullptr);
         views.Update(clock);
         vsh::OptionMenu::Update(clock);
         const auto markers =
             options.show_layout ? LayoutMarkers() : std::vector<gfx::Marker>{};
         gfx::DrawList draws;
-        const platform::Extent output = window->size();
+        const gfx::Area output = gfx::WideArea(window->size());
+        renderer.SetScreenArea(output);
         paf::DrawContext context{draws, output.width, output.height,
-                                 renderer.SpritePipeline(), renderer.SubtractPipeline()};
+                                 renderer.SpritePipeline(), renderer.SubtractPipeline(),
+                                 renderer.SoftenPipeline()};
         if (const paf::CustomRender render = paf::GetCustomRender()) render(context);
         views.Draw(context);
         if (!renderer.Frame(markers, draws)) std::this_thread::sleep_for(std::chrono::milliseconds(16));
@@ -251,9 +283,22 @@ int Run(const Options& options, const std::filesystem::path& program_folder) {
 int main(int argc, char** argv) {
     try {
         const auto program_folder = std::filesystem::absolute(argv[0]).parent_path();
-        return Run(ParseOptions(argc, argv, program_folder), program_folder);
+        platform::StartReporting(program_folder / "vsh.log");
+        Options options = ParseOptions(argc, argv, program_folder);
+        if (!options.update.empty()) {
+            vsh::InstallFirmware(options.update, program_folder);
+            if (options.firmware.empty()) options.firmware = vsh::InstalledFirmware(program_folder);
+        } else if (options.firmware.empty()) {
+            const auto install = [&](const auto& update, const auto& progress) {
+                vsh::InstallFirmware(update, program_folder, progress);
+            };
+            if (!platform::RunFirmwareSetup(install)) return 0;
+            options.firmware = vsh::InstalledFirmware(program_folder);
+        }
+        return Run(options, program_folder);
     } catch (const std::exception& error) {
         paf::Log("{}", error.what());
+        platform::ShowFatalError(error.what());
         return 1;
     }
 }

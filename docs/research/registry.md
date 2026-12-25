@@ -88,5 +88,4 @@ A file from a real console has not been tried.
 
 ## Still to trace
 
-- The keys of each user, under `/setting/user`.
 - The conversions from older versions.

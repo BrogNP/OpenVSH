@@ -43,6 +43,7 @@ public:
     // InputDevice_SetKeyAssign 0x426298.
     enum class KeyAssign { CircleDecides, CrossDecides };
     void SetKeyAssign(KeyAssign assign) { assign_ = assign; }
+    KeyAssign key_assign() const { return assign_; }
 
     // While locked, buttons are not read. Locks add up. 0x427010 and 0x426FBC.
     void Lock() { ++locks_; }

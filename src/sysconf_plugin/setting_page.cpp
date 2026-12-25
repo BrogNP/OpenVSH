@@ -134,16 +134,22 @@ void ActivateList(paf::PhXmList& list) {
 }
 
 void OpenOptions(paf::View& view, paf::PhXmList& list, std::string_view options) {
-    paf::PhXmItem* const item = list.item(list.current());
-    if (!item || !vsh::OptionMenu::Open(view, options, kOptionsX)) return;
+    if (list.item(list.current()) && vsh::OptionMenu::Open(view, options, kOptionsX)) {
+        DimList(list);
+    }
+}
+
+void DimList(paf::PhXmList& list) {
     const paf::FrameClock& clock = paf::FrameClock::Current();
     // 0xCD31C.
     list.SetValueLabelAlpha(0.0f, kActivateMs, clock);
     list.SetOtherLabelAlpha(0.0f, kActivateMs, clock);
     list.SetOtherItemAlpha(kOthersBehind, kActivateMs, clock);
     list.FocusOut();
-    item->SetFocusedAlpha(Text::Explanation, kTextBehind);  // 0xA8E18
-    item->SetFocusedAlpha(Text::Title, kTextBehind);        // 0xCDCD4
+    if (paf::PhXmItem* const item = list.item(list.current())) {
+        item->SetFocusedAlpha(Text::Explanation, kTextBehind);  // 0xA8E18
+        item->SetFocusedAlpha(Text::Title, kTextBehind);        // 0xCDCD4
+    }
 }
 
 void CloseOptions(paf::View& view, paf::PhXmList& list, std::string_view options,

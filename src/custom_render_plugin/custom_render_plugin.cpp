@@ -73,6 +73,11 @@ void FadeBackground(float ms, bool show) {
     if (g_scene) g_scene->scene().Fade(show ? 1.0f : 0.0f, ms / 1000.0f);
 }
 
+// 0x15B54.
+void SetColour(int colour) {
+    if (g_scene) g_scene->scene().SetColour(colour, platform::LocalTime());
+}
+
 // While it exists, the menu makes no sound.
 class QuietMenu {
 public:
@@ -178,17 +183,21 @@ Interface g_interface{.set_icon = SetIcon,
                       .set_item_icon = SetIconOfItem,
                       .menu_step = MenuStep,
                       .fade_background = FadeBackground,
+                      .set_colour = SetColour,
                       .start_cold_boot = StartColdBoot};
 
 void Render(paf::DrawContext& context) {
     const float seconds = paf::FrameClock::Current().GetFrameTime();
     const std::tm now = platform::LocalTime();
-    if (const auto* const system = basic_plugins::System()) {
-        system->set_colour(SystemColourAt(now));
+    if (g_scene) {
+        g_scene->Draw(context, seconds, now);
+        const Moment& moment = g_scene->scene().moment();
+        if (const auto* const system = basic_plugins::System()) {
+            system->set_colour(SystemColourAt(moment.day_fraction, moment.month, moment.day));
+        }
     }
-    if (g_scene) g_scene->Draw(context, seconds, now);
     DrawBootLogo(context, seconds);
-    if (g_icons) g_icons->BeginFrame();
+    if (g_icons && g_scene) g_icons->BeginFrame(g_scene->scene(), seconds);
 }
 
 void Init(paf::View* view) {

@@ -38,7 +38,7 @@ inline constexpr float kGlowRange = 0.38f;
 struct TextStyle {
     float size;  // in pixels
     std::uint16_t anchor = anchor::Centre | anchor::Baseline;
-    // Starts new lines so that text fits this width, if not 0. Left only.
+    // Starts new lines so that text fits this width, if not 0.
     float wrap_width = 0.0f;
     float line_spacing = 0.0f;  // added to the text size
 };

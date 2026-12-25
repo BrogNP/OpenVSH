@@ -42,11 +42,16 @@ public:
     void StartColdBoot(const std::tm& now);
     void EndColdBoot(const std::tm& now);  // NormalBG2, 0x11B20
     void FollowClockAgain() { cold_boot_ = false; }  // ShowGUI, 0x4110
+    // Event 0, sub-event 6: the user's colour, 0 for the clock's or a month from 1 to
+    // 12. While the start still plays, it shows at the first tick after. 0x15B54.
+    void SetColour(int colour, const std::tm& now);
     // Event 0, sub-events 2, 3 and 7 all end up here. 0x1AFDC.
     void Fade(float brightness, float seconds) { fade_.Start(brightness, seconds); }
 
     const SceneSettings& settings() const { return blend_.current(); }
     const Moment& moment() const { return moment_; }
+    // The time of day that the settings are for.
+    float cycle_day_fraction() const { return cycle_day_fraction_; }
     float fade() const { return fade_.value(); }
     // Goes up when the wave and the particles must start again.
     unsigned restarts() const { return restarts_; }
@@ -60,6 +65,8 @@ private:
     SceneSettings::Sets sets_;
     SettingsBlend blend_;
     Moment moment_;
+    float cycle_day_fraction_ = 0.0f;
+    int colour_ = 0;  // 0xA03B8
     Animation fade_{0.0f};  // black until something asks for light (0x4FB54)
     bool cold_boot_ = false;  // the clock is ignored meanwhile
     float until_tick_ = 1.0f;

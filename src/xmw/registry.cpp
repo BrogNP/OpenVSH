@@ -178,6 +178,18 @@ bool Registry::AddString(std::string_view path, std::string_view value) {
     return Add(path, Type::String, Bytes(value));
 }
 
+void Registry::AddFolders(std::string_view path) {
+    for (auto end = path.find('/', 1); end != path.npos; end = path.find('/', end + 1)) {
+        AddFolder(path.substr(0, end));
+    }
+}
+
+std::vector<std::string> Registry::Paths() const {
+    std::vector<std::string> paths;
+    for (const Key& key : keys_) paths.push_back(key.path);
+    return paths;
+}
+
 // 0x531344 and 0x530FD4. A folder is stored as a binary key without a value.
 bool Registry::Add(std::string_view path, Type type, std::span<const std::uint8_t> data) {
     if (!path.starts_with('/') || path.size() > kMaxPath || data.size() > kMaxValue || Has(path) ||

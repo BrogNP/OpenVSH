@@ -17,6 +17,7 @@ struct DrawContext {
     std::uint32_t width, height;  // of the output, in pixels
     gfx::PipelineId sprite;       // see gfx::Renderer::SpritePipeline
     gfx::PipelineId subtract;     // see gfx::Renderer::SubtractPipeline
+    gfx::PipelineId soften;       // see gfx::Renderer::SoftenPipeline
     float alpha = 1.0f;           // of the widgets above the one being drawn
 };
 
@@ -52,6 +53,9 @@ PAF_API void DrawParts(DrawContext& context, gfx::TextureId texture, const Vec3&
 // blend 0xB comes to: d - s * (1 - d) - d * s = d - s. 0x36EB30.
 PAF_API void DrawSubtracted(DrawContext& context, gfx::TextureId texture, const Vec3& centre,
                             const Vec3& size, float grey, const std::array<float, 4>& region);
+// Blend 9 of the firmware, which spares what is bright: d - s * (1 - d).
+PAF_API void DrawSoftened(DrawContext& context, gfx::TextureId texture, const Vec3& centre,
+                          const Vec3& size, const std::array<float, 4>& colour);
 
 // Hands images to the renderer and gives textures back to it.
 struct TextureFactory {

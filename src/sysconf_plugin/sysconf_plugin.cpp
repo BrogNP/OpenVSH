@@ -1,20 +1,25 @@
-// sysconf_plugin.sprx: the submenus of Settings. Only Sound Settings exists so
-// far, and its rows cannot be changed yet.
+// sysconf_plugin.sprx: the submenus of Settings. Only Theme Settings and Sound
+// Settings exist so far.
 #include "paf/export.h"
 #include "paf/log.h"
 #include "paf/module.h"
 #include "paf/view.h"
 #include "sysconf_plugin/interface.h"
 #include "sysconf_plugin/sound_config.h"
+#include "sysconf_plugin/theme_config.h"
 #include "xmb_plugin/interface.h"
+
+#include <vector>
 
 namespace {
 
 paf::View* g_view = nullptr;
+std::vector<paf::ViewEvent> g_events;  // of every page
 
 // 0xCF228. The pages that exist.
 const char* PageName(int page) {
     switch (page) {
+        case 5: return "page_theme_config";
         case 9: return "page_sound_config";
         default: return nullptr;
     }
@@ -40,7 +45,11 @@ paf::ViewCallbacks g_callbacks{
     .init = [](paf::View* view) {
         g_view = view;
         view->SetInterface(sysconf::kInterface, &g_interface);
-        view->SetEvents(sysconf::SoundConfigEvents());
+        g_events.clear();
+        for (const auto events : {sysconf::SoundConfigEvents(), sysconf::ThemeConfigEvents()}) {
+            g_events.insert(g_events.end(), events.begin(), events.end());
+        }
+        view->SetEvents(g_events);
     },
     .start = nullptr,
     .unknown2 = nullptr,

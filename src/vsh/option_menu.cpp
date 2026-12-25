@@ -1,13 +1,13 @@
 #include "vsh/option_menu.h"
 
 #include "basic_plugins/interface.h"
-#include "paf/custom_render.h"
+#include "paf/controls.h"
 #include "paf/layout_table.h"
 #include "paf/log.h"
 #include "paf/menu_list.h"
 #include "paf/widget.h"
+#include "vsh/system_colour.h"
 
-#include <map>
 #include <optional>
 #include <string>
 
@@ -27,7 +27,8 @@ constexpr float kCloseMs = 310.0f;  // 0x68CE10
 
 enum class State { Waiting, Open, Closing };
 struct Panel {
-    std::string view, page;
+    std::string view, page, plane;
+    SystemColour colour;  // of the back
     State state = State::Waiting;
     float wait_ms = kPollMs;
 };
@@ -36,23 +37,9 @@ std::optional<Panel> g_panel;
 // The panel's plane, or null if its view is gone.
 paf::PhPlane* Root(const Panel& panel) {
     const paf::View* const view = paf::View::Find(panel.view);
-    return view ? dynamic_cast<paf::PhPlane*>(view->PageRoot(panel.page)) : nullptr;
-}
-
-// Images of system_plugin, made once since textures are never freed.
-std::optional<gfx::TextureId> SystemTexture(const char* name) {
-    static std::map<std::string, gfx::TextureId> textures;
-    if (const auto found = textures.find(name); found != textures.end()) return found->second;
-    const paf::View* const system = paf::View::Find("system_plugin");
-    if (!system) return {};
-    const auto image = system->GetTexture(name);
-    if (!image) {
-        paf::Log("option menu: {}", image.error());
-        return {};
-    }
-    const auto texture = paf::CreateTexture(*image);
-    if (texture) textures.emplace(name, *texture);
-    return texture;
+    paf::PhWidget* const root = view ? view->PageRoot(panel.page) : nullptr;
+    if (!root) return nullptr;
+    return dynamic_cast<paf::PhPlane*>(panel.plane.empty() ? root : root->Find(panel.plane));
 }
 
 paf::PhPlane* Child(paf::PhWidget& root, const char* suffix) {
@@ -62,7 +49,7 @@ paf::PhPlane* Child(paf::PhWidget& root, const char* suffix) {
 void SetLook(paf::PhPlane* plane, const char* texture, std::uint32_t width, std::uint32_t height) {
     if (!plane) return;
     const paf::LayoutTable& table = paf::LayoutTable::Current();
-    if (const auto image = SystemTexture(texture)) plane->SetTexture(*image);
+    if (const auto image = paf::DefaultTexture(texture)) plane->SetTexture(image->id);
     plane->SetSize({table.Grid(width), table.Grid(height), 0.0f});
 }
 
@@ -70,15 +57,20 @@ void SetLook(paf::PhPlane* plane, const char* texture, std::uint32_t width, std:
 
 bool OptionMenu::IsAlive() { return g_panel.has_value(); }
 
-bool OptionMenu::Open(paf::View& view, std::string_view page, std::uint32_t x) {
+bool OptionMenu::Open(paf::View& view, std::string_view page, std::uint32_t x,
+                      std::string_view plane) {
     if (g_panel || !view.PageOpen(page)) return false;
-    auto* const root = dynamic_cast<paf::PhPlane*>(view.PageRoot(page));
+    g_panel.emplace(Panel{.view = view.name(),
+                          .page = std::string(page),
+                          .plane = std::string(plane),
+                          .colour = {}});
+    paf::PhPlane* const root = Root(*g_panel);
     if (!root) {
-        paf::Log("option menu: page {} has no plane", page);
+        paf::Log("option menu: page {} has no plane {}", page, plane);
+        g_panel.reset();
         view.PageClose(page);
         return false;
     }
-    g_panel = Panel{view.name(), std::string(page)};
 
     // 0x348B88. The root also gets tex_optionmenu_base, a black image that is
     // subtracted, so it never changes the picture.
@@ -90,6 +82,7 @@ bool OptionMenu::Open(paf::View& view, std::string_view page, std::uint32_t x) {
         list->SetPitch(table.Grid(kPitch));
         list->SetTextSize(table.Grid(kTextSize));
         list->SetPosition({table.Grid(kListX), table.Grid(kListY), 0.0f});
+        list->SetFocus();
     }
     root->SetPosition({table.Grid(x) - table.Grid(kEdge), table.Grid(kY), 0.0f});
     root->offset.Set({0.0f, 0.0f, table.Grid(kHiddenZ)});
@@ -118,10 +111,8 @@ void OptionMenu::Update(const paf::FrameClock& clock) {
     if (!g_panel) return;
     paf::PhPlane* const root = Root(*g_panel);
     if (!root) return g_panel.reset();
-    // 0x346D84 follows the colour over a second; it changes too slowly to tell.
-    if (paf::PhPlane* const back = Child(*root, "_BG1")) {
-        if (const auto* const system = basic_plugins::System()) back->SetColour(system->colour());
-    }
+    g_panel->colour.Update(clock);
+    if (paf::PhPlane* const back = Child(*root, "_BG1")) back->SetColour(g_panel->colour.value());
     if (g_panel->state == State::Open) return;
     g_panel->wait_ms -= clock.GetFrameTime() * 1000.0f;
     if (g_panel->wait_ms > 0.0f) return;

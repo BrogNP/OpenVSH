@@ -1,5 +1,5 @@
-// explore_plugin.sprx: fills every category except Settings with rows. Choosing
-// one does nothing yet.
+// explore_plugin.sprx: fills every category except Settings with rows. Only the ones
+// in Users can be chosen so far.
 #include "basic_plugins/interface.h"
 #include "custom_render_plugin/interface.h"
 #include "explore_plugin/category.h"
@@ -11,9 +11,16 @@
 #include "paf/timer.h"
 #include "paf/view.h"
 #include "platform/path_resolver.h"
+#include "user_plugin/interface.h"
+#include "vsh/login.h"
+#include "vsh/message_dialog.h"
+#include "xmb_plugin/interface.h"
 #include "xmbml/xmbml.h"
+#include "xuser/users.h"
 
 #include <algorithm>
+#include <charconv>
+#include <cstdint>
 #include <functional>
 #include <iterator>
 #include <map>
@@ -95,6 +102,7 @@ public:
         list_.SetItemNum(0, 0, paf::FrameClock::Current());
         list_.on_create_item = nullptr;
         list_.on_focus_change = nullptr;
+        list_.on_push = nullptr;
         list_.on_scroll = std::move(default_on_scroll_);
     }
     TopView(const TopView&) = delete;
@@ -115,6 +123,27 @@ public:
         }
     }
 
+    // Takes these rows instead, without any movement.
+    void Refill(const std::vector<explore::Segment>& segments, const std::string& id) {
+        rows_.clear();
+        for (const explore::Segment& segment : segments) {
+            rows_.insert(rows_.end(), segment.rows.begin(), segment.rows.end());
+        }
+        const auto found = std::ranges::find(
+            rows_, id, [](const explore::Row& row) { return row.attribute("id"); });
+        list_.SetItemNum(static_cast<int>(rows_.size()),
+                         found == rows_.end() ? 0 : static_cast<int>(found - rows_.begin()),
+                         paf::FrameClock::Current());
+        if (paf::PhWidget::Focused()) list_.FocusIn(paf::FrameClock::Current());
+    }
+
+    // Calls `push` with the row that was chosen.
+    void OnPush(void (*push)(const explore::Row&)) {
+        list_.on_push = [this, push](bool repeat) {
+            if (!repeat && !rows_.empty()) push(explore::Row(rows_[list_.current()]));
+        };
+    }
+
 private:
     paf::PhXmList& list_;
     std::vector<explore::Row> rows_;
@@ -122,17 +151,88 @@ private:
 };
 
 std::vector<std::unique_ptr<TopView>> g_views;
+TopView* g_users = nullptr;  // one of them
+
+explore::Console DescribeConsole() {
+    explore::Console console;
+    if (const auto* const users = xuser::Users::Current()) {
+        for (const xuser::User& user : users->list()) {
+            console.people.push_back({.id = std::to_string(user.id),
+                                      .name = user.name,
+                                      .avatar = user.avatar,
+                                      .logged_in = user.id == users->logged_in()});
+        }
+    }
+    return console;
+}
+
+// 0x27A4AC, modes 1 and 3. With nobody logged in only the users are there, without the
+// row that makes a new one.
+std::string_view UrlOf(const Category& category) {
+    const auto* const users = xuser::Users::Current();
+    if (!users || users->logged_in() != 0) return category.url;
+    return category.list == "list_user" ? "category_user_login.xml#root" : "";
+}
+
+// 0x8F9B4, codes 1 and 2.
+void Ask(const char* question, std::uint32_t login) {
+    static std::uint32_t g_login;
+    g_login = login;
+    if (!g_view->PageOpen("expage_message_dialog")) return;
+    vsh::MessageDialog::Open(*g_view, "expage_message_dialog",
+                             {.text = g_view->GetString(question).value_or(u""),
+                              .type = vsh::MessageDialog::Type::YesNo,
+                              .closed = [](int answer) {
+                                  if (answer == vsh::MessageDialog::kYes) vsh::Login(g_login);
+                              }});
+}
+
+// 0x8DB08.
+void PushUser(const explore::Row& row) {
+    if (row.type != "x-user/user") return;
+    const auto* const users = xuser::Users::Current();
+    if (!users) return;
+    const std::string_view text = row.attribute("id");
+    std::uint32_t id = 0;
+    std::from_chars(text.data(), text.data() + text.size(), id);
+    if (id == 0) {
+        const auto* const modules = xmb::Get<xmb::ModuleInterface>(xmb::kModuleInterface);
+        if (!modules) return;
+        modules->load(
+            xmb::kUser,
+            [](bool ok, const void*) {
+                const paf::View* const view = ok ? paf::View::Find("user_plugin") : nullptr;
+                if (view) {
+                    static_cast<const user::Interface*>(view->GetInterface(user::kInterface))
+                        ->command(user::kCreate);
+                }
+            },
+            nullptr);
+        return;
+    }
+    if (users->logged_in() == 0) return vsh::Login(id);
+    if (users->list().size() < 2) return;
+    if (id == users->logged_in()) return Ask("msg_logout_ask", 0);
+    Ask("msg_login_ask", id);
+}
 
 void LoadCategory(paf::PhXmBar& bar, int index, Files& files) {
     const auto category = std::ranges::find(kCategories, bar.list_name(index), &Category::list);
     if (category == std::end(kCategories)) return;
+    const std::string_view url = UrlOf(*category);
+    if (url.empty()) return;
     const auto load = [&](std::string_view name) { return files.Load(name); };
     g_views.push_back(std::make_unique<TopView>(bar.items(index)));
-    g_views.back()->Fill(explore::ReadCategory(category->url, load, explore::Console{}));
+    if (category->list == "list_user") {
+        g_users = g_views.back().get();
+        g_users->OnPush(PushUser);
+    }
+    g_views.back()->Fill(explore::ReadCategory(url, load, DescribeConsole()));
 }
 
 void Load(paf::PhXmBar& bar) {
     Files files;
+    g_users = nullptr;
     g_views.clear();
     LoadCategory(bar, bar.current(), files);
     for (int i = bar.count(); i-- > 0;) {
@@ -140,7 +240,15 @@ void Load(paf::PhXmBar& bar) {
     }
 }
 
-explore::Interface g_interface{.load = Load};
+void ShowUsers(std::uint32_t focus) {
+    if (!g_users) return;
+    Files files;
+    const auto load = [&](std::string_view name) { return files.Load(name); };
+    g_users->Refill(explore::ReadCategory(UrlOf(kCategories[0]), load, DescribeConsole()),
+                    std::to_string(focus));
+}
+
+explore::Interface g_interface{.load = Load, .show_users = ShowUsers};
 
 paf::ViewCallbacks g_callbacks{
     .init = [](paf::View* view) {
@@ -150,6 +258,7 @@ paf::ViewCallbacks g_callbacks{
     .start = nullptr,
     .unknown2 = nullptr,
     .stop = [](paf::View*) {
+        g_users = nullptr;
         g_views.clear();
         g_view = nullptr;
     },

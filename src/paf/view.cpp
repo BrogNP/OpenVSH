@@ -1,5 +1,6 @@
 #include "paf/view.h"
 
+#include "paf/controls.h"
 #include "paf/gim.h"
 #include "paf/job.h"
 #include "paf/log.h"
@@ -12,6 +13,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
@@ -33,6 +35,30 @@ constexpr std::size_t Init = 0x38, Push = 0x80, CursorMove = 0x88;
 // Where planes store their image, as texts store their words, and how it is cut.
 namespace plane_data {
 constexpr std::size_t Texture = 0x58, Mode = 0x60;
+}
+
+// Buttons and edit boxes: push, then focus in, out, left, right, up and down, eight
+// bytes each.
+namespace control_event {
+constexpr std::size_t Button = 0x78, EditBox = 0xF8;
+constexpr std::size_t FocusIn = 8, FocusOut = 16, FirstMove = 24;
+constexpr Keycode kMoves[] = {Keycode::Left, Keycode::Right, Keycode::Up, Keycode::Down};
+}  // namespace control_event
+namespace check_event {
+constexpr std::size_t Push = 0x80, CursorMove = 0x88, Up = 0xB0, Down = 0xB8;
+}  // namespace check_event
+constexpr std::size_t kButtonTexture = 0x58, kButtonText = 0x70;
+constexpr std::size_t kEditBoxText = 0x58;
+
+// Every control below a widget with where it is on the screen.
+struct Placed {
+    PhControl* control;
+    Vec3 at;
+};
+void FindControls(PhWidget& widget, const Vec3& from, std::vector<Placed>& found) {
+    const Vec3 at{from.x + widget.position().x, from.y + widget.position().y, 0.0f};
+    if (auto* const control = dynamic_cast<PhControl*>(&widget)) found.push_back({control, at});
+    for (const auto& child : widget.children()) FindControls(*child, at, found);
 }
 
 unsigned g_opened = 0;  // pages so far
@@ -65,17 +91,69 @@ void* View::GetInterface(int id) const {
     return found == interfaces_.end() ? nullptr : found->second;
 }
 
-std::optional<View::LoadedTexture> View::TextureFor(const Rco::Node& node) {
-    const auto [entry, is_new] = textures_.try_emplace(node.name);
+std::optional<View::LoadedTexture> View::Texture(std::string_view name) {
+    const auto [entry, is_new] = textures_.try_emplace(std::string(name));
     if (!is_new) return entry->second;
-    const auto image = GetTexture(node.name);
+    const auto image = GetTexture(name);
     if (!image) {
-        Log("view {}: {}: {}", name_, node.name, image.error());
+        Log("view {}: {}: {}", name_, name, image.error());
     } else if (const auto texture = CreateTexture(*image)) {
         entry->second = LoadedTexture{
             *texture, {static_cast<float>(image->width), static_cast<float>(image->height), 0.0f}};
     }
     return entry->second;
+}
+
+// PafBindRcoEvent, as 0x35F82C uses it for these types.
+void View::Connect(PhControl& control, const Rco::Node& node, std::size_t events) {
+    const auto raise = [&](std::size_t at) {
+        return [this, widget = &control, event = resource_->EventName(node, events + at)] {
+            Raise(event, {.widget = widget});
+        };
+    };
+    control.on_push = [this, widget = &control,
+                       event = resource_->EventName(node, events)](bool repeat) {
+        Raise(event, {.widget = widget, .repeat = repeat});
+    };
+    control.on_focus_in = raise(control_event::FocusIn);
+    control.on_focus_out = raise(control_event::FocusOut);
+    for (std::size_t i = 0; i < std::size(control_event::kMoves); ++i) {
+        const std::size_t at = control_event::FirstMove + 8 * i;
+        if (resource_->EventName(node, events + at).empty()) continue;
+        control.on_move[control_event::kMoves[i]] = raise(at);
+    }
+    control.on_leave = [this, widget = &control](Keycode direction) {
+        MoveFocus(*widget, direction);
+    };
+}
+
+// The nearest control in that direction, on the same page.
+void View::MoveFocus(const PhControl& from, Keycode direction) {
+    const auto page = std::ranges::find_if(pages_, [&](const OpenPage& open) {
+        return std::ranges::any_of(open.widgets,
+                                   [&](const auto& widget) { return widget->Contains(&from); });
+    });
+    if (page == pages_.end()) return;
+    std::vector<Placed> controls;
+    for (const auto& widget : page->widgets) FindControls(*widget, {}, controls);
+    const auto self = std::ranges::find(controls, &from, &Placed::control);
+    PhControl* best = nullptr;
+    float distance = 0.0f;
+    for (const Placed& other : controls) {
+        const float x = other.at.x - self->at.x, y = other.at.y - self->at.y;
+        const float ahead = direction == Keycode::Left    ? -x
+                            : direction == Keycode::Right ? x
+                            : direction == Keycode::Up    ? y
+                                                          : -y;
+        if (ahead <= 0.0f || other.control->alpha.value() <= 0.0f) continue;
+        const float length = std::hypot(x, y);
+        if (best && length >= distance) continue;
+        best = other.control;
+        distance = length;
+    }
+    if (!best) return;
+    PlayDefaultSound(DefaultSound::ControlMove);
+    best->SetFocus();
 }
 
 // vsh.elf: PafBuildRcoWidget 0x35F82C.
@@ -137,7 +215,7 @@ std::unique_ptr<PhWidget> View::Build(const Rco::Node& node, std::vector<Init>& 
         plane->SetColour(attributes.colour);
         plane->SetAnchor(attributes.anchor);
         if (const Rco::Node* const texture = resource_->TextureOf(node, plane_data::Texture)) {
-            if (const auto loaded = TextureFor(*texture)) {
+            if (const auto loaded = Texture(texture->name)) {
                 plane->SetTexture(loaded->id, loaded->size);
             }
         }
@@ -156,6 +234,53 @@ std::unique_ptr<PhWidget> View::Build(const Rco::Node& node, std::vector<Init>& 
         if (!words) Log("view {}: {}", name_, words.error());
         text->SetText(words.value_or(u""));
         return text;
+    }
+    if (node.type == Rco::Button) {
+        auto button = std::make_unique<PhButton>(node, table);
+        auto words = GetText(node, kButtonText);
+        if (!words) Log("view {}: {}", name_, words.error());
+        button->SetText(words.value_or(u""));
+        if (const Rco::Node* const texture = resource_->TextureOf(node, kButtonTexture)) {
+            if (const auto loaded = Texture(texture->name)) button->SetTexture(*loaded);
+        }
+        Connect(*button, node, control_event::Button);
+        return button;
+    }
+    if (node.type == Rco::EditBox) {
+        auto box = std::make_unique<PhEditBox>(node, table);
+        auto words = GetText(node, kEditBoxText);
+        if (!words) Log("view {}: {}", name_, words.error());
+        box->SetText(words.value_or(u""));
+        Connect(*box, node, control_event::EditBox);
+        return box;
+    }
+    if (node.type == Rco::CheckBoxList) {
+        auto list = std::make_unique<PhCheckBoxList>(node, table);
+        PhCheckBoxList* const widget = list.get();
+        list->on_check = [this, widget, event = resource_->EventName(node, check_event::Push)](
+                             int index) { Raise(event, {.widget = widget, .index = index}); };
+        list->on_leave_up = [this, widget, event = resource_->EventName(node, check_event::Up)] {
+            Raise(event, {.widget = widget});
+        };
+        list->on_leave_down =
+            [this, widget, event = resource_->EventName(node, check_event::Down)] {
+                Raise(event, {.widget = widget});
+            };
+        list->on_scroll_sound = [] { PlayDefaultSound(DefaultSound::MenuMove); };
+        list->on_cursor_move =
+            [this, widget, event = resource_->EventName(node, check_event::CursorMove)](
+                int index) { Raise(event, {.widget = widget, .index = index}); };
+        inits.push_back({widget, resource_->EventName(node, list_event::Init)});
+        return list;
+    }
+    if (node.type == Rco::Group) {
+        auto group = std::make_unique<PhPlane>(node, table);
+        for (const std::uint32_t child : node.children) {
+            if (auto widget = Build(resource_->node(child), inits)) {
+                group->AddChild(std::move(widget));
+            }
+        }
+        return group;
     }
     Log("view {}: widget {} has unsupported type {:#x}", name_, node.name, node.type);
     return nullptr;
@@ -183,7 +308,10 @@ bool View::PageOpen(std::string_view name, int priority) {
         Log("view {}: page {} is damaged: {}", name_, name, error.what());
         return false;
     }
-    if (!inits.empty()) open.focus = inits.front().widget;
+    // A page with other controls says itself where the focus goes.
+    if (!inits.empty() && page->children.size() == 1 && !dynamic_cast<PhCheckBoxList*>(inits.front().widget)) {
+        open.focus = inits.front().widget;
+    }
     pages_.push_back(std::move(open));
     Raise(resource_->EventName(*page, page_event::Init));
     for (const Init& init : inits) Raise(init.event, {.widget = init.widget});
@@ -235,8 +363,9 @@ void View::DispatchKey(const KeyEvent& event, const FrameClock& clock) {
             if (node) cancel = view->resource_->EventName(*node, page_event::Cancel);
         }
     }
+    const bool modal = focused->modal();
     focused->OnKeycode(event, clock);
-    if (owner && event.pressed && event.code == Keycode::Cancel) {
+    if (owner && !modal && event.pressed && event.code == Keycode::Cancel) {
         owner->Raise(cancel, {.widget = focused, .repeat = event.repeat});
     }
 }
@@ -278,6 +407,22 @@ void View::PlayDefaultSound(DefaultSound which) {
 
 void View::PageClose(std::string_view name) {
     std::erase_if(pages_, [&](const OpenPage& page) { return page.name == name; });
+}
+
+PhWidget* View::PageAdd(std::string_view name, std::unique_ptr<PhWidget> widget) {
+    const auto page = std::ranges::find(pages_, name, &OpenPage::name);
+    if (page == pages_.end()) return nullptr;
+    return page->widgets.emplace_back(std::move(widget)).get();
+}
+
+bool View::IsAlive(const PhWidget* widget) {
+    if (!widget || !g_views) return false;
+    return std::ranges::any_of(g_views->views_, [&](const auto& view) {
+        return std::ranges::any_of(view->pages_, [&](const OpenPage& page) {
+            return std::ranges::any_of(page.widgets,
+                                       [&](const auto& own) { return own->Contains(widget); });
+        });
+    });
 }
 
 bool View::PlayAnimation(std::string_view name) {
@@ -429,15 +574,20 @@ void ViewTable::Load(ViewParam param, std::function<void(View&)> loaded,
 
 void ViewTable::Update(const FrameClock& clock) {
     for (const std::string& name : std::exchange(unloads_, {})) Unload(name);
+    const float ms = clock.GetFrameTime() * 1000.0f;
+    // What a timer calls may open and close pages, so it is called after the loop.
+    std::vector<std::function<void()>> due;
     for (const auto& view : views_) {
-        view->Advance(clock.GetFrameTime() * 1000.0f);
-        for (const auto& page : view->pages_) {
+        view->Advance(ms);
+        for (auto& page : view->pages_) {
             for (const auto& widget : page.widgets) {
-                widget->UpdateTimers(clock);
+                widget->CollectExpired(ms, due);
                 widget->Update(clock);
             }
+            std::erase_if(page.widgets, [](const auto& widget) { return widget->finished(); });
         }
     }
+    for (const auto& expired : due) expired();
 }
 
 void ViewTable::Draw(DrawContext& context) const {

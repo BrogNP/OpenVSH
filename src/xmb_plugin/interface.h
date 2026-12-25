@@ -7,6 +7,7 @@ namespace xmb {
 // The parts of the XMB's state in use so far. See docs/research/settings.md.
 inline constexpr unsigned kDepth = 0x0F;  // how many submenus deep
 inline constexpr unsigned kShown = 0x40, kVisibility = 0x1C0;
+inline constexpr unsigned kLogin = 0x1000;  // in the mask: the looks for changing the user
 
 // Interface 'XMB2' of the xmb_plugin view.
 inline constexpr int kInterface = 0x584D4232;
@@ -23,7 +24,16 @@ struct Interface {
 };
 
 // The plugins that 'XMM0' can load, by the firmware's numbers.
-enum Module { kSysconf = 5, kNetconf = 6, kSoftwareUpdate = 7, kEdy = 8 };
+enum Module {
+    kUser = 4,
+    kSysconf = 5,
+    kNetconf = 6,
+    kSoftwareUpdate = 7,
+    kEdy = 8,
+    kFriendIm = 0x1E,
+    kNpSignIn = 0x23,
+    kProfile = 0x27,
+};
 
 // Interface 'XMM0' (table 0x1A950).
 inline constexpr int kModuleInterface = 0x584D4D30;

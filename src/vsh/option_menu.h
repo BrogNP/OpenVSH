@@ -16,8 +16,10 @@ namespace vsh {
 class PAF_API OptionMenu {
 public:
     // Opens a page of the view as the panel. `x` is the layout id of where it goes.
+    // `plane` names the plane if it is not the page's root, as on a page with several.
     // False, with nothing changed, if a panel is still there. 0x3499F8.
-    static bool Open(paf::View& view, std::string_view page, std::uint32_t x);
+    static bool Open(paf::View& view, std::string_view page, std::uint32_t x,
+                     std::string_view plane = {});
     // Slides the panel out and gives another page of the view the focus. Does
     // nothing if the panel shows some other page. 0x349C10.
     static void Close(paf::View& view, std::string_view page, std::string_view next);

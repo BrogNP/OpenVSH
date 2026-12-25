@@ -13,6 +13,8 @@ struct Extent {
 
 class Window {
 public:
+    // Smaller than asked, in the same shape, if the desktop has no room for it.
+    // F11 fills the monitor with it, and puts it back.
     // Throws std::runtime_error if the window cannot be created.
     static std::unique_ptr<Window> Create(const std::string& title, Extent size);
     virtual ~Window() = default;
@@ -24,6 +26,11 @@ public:
     // Held buttons as paf::pad bits, from the keyboard and the gamepad
     // in use.
     virtual std::uint32_t Buttons() = 0;
+    // While text is being typed, the keyboard gives characters instead of buttons.
+    virtual void SetTextInput(bool on) = 0;
+    // What was typed since the last call: UTF-16, with 8, 13 and 27 for the keys
+    // that delete, enter and escape.
+    virtual std::u16string TakeText() = 0;
     virtual void* native_handle() const = 0;
 };
 

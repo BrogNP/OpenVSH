@@ -62,7 +62,7 @@ public:
     void Set(const Vec3& value);
     // Starts from wherever the value is now, so moves can interrupt each other.
     void MoveTo(const Vec3& target, float duration_ms, const FrameClock& clock,
-                Curve curve = Curve::Damp);
+                Curve curve = Curve::Damp, float delay_ms = 0.0f);
     void Update(const FrameClock& clock);
 
 private:
@@ -117,6 +117,13 @@ public:
     void ClearTimer(int id) { timers_.erase(id); }
     // Its own and those of the widgets below it.
     void UpdateTimers(const FrameClock& clock);
+    // Takes out what is due after `ms` more, for the caller to call.
+    void CollectExpired(float ms, std::vector<std::function<void()>>& due);
+
+    // While it has the focus, its page does not hear of the cancel button.
+    virtual bool modal() const { return false; }
+    // Its page deletes it after the next update.
+    virtual bool finished() const { return false; }
 
     // Changes its opacity, if it has one.
     virtual void FadeTo(float, float /*duration_ms*/, const FrameClock&, Curve) {}
@@ -131,14 +138,13 @@ public:
     // The one widget that receives keys, or null.
     static PhWidget* Focused();
     void SetFocus();
+    static void ClearFocus();
 
 private:
     struct Timer {
         float left_ms;
         std::function<void()> expired;
     };
-
-    void CollectExpired(float ms, std::vector<std::function<void()>>& due);
 
     std::string name_;
     Vec3 position_;
@@ -167,7 +173,9 @@ public:
     // How the image fills the plane: see DrawParts.
     void SetParts(const Parts& parts) { parts_ = parts; }
     // Darkens the picture by the image instead of drawing it (blend 0xB).
-    void SetSubtract(bool subtract) { subtract_ = subtract; }
+    void SetSubtract(bool subtract) { blend_ = subtract ? Blend::Subtract : Blend::Normal; }
+    // The same, but less where it is bright (blend 9).
+    void SetSoften() { blend_ = Blend::Soften; }
     // Shows frames that are stacked in one image, top first, in a loop.
     // vsh.elf: vsh::TextureAnimation_Start.
     void StartTextureAnimation(int frames, float frame_ms);
@@ -197,7 +205,7 @@ private:
     Vec3 texture_size_;
     AnimatedPosition size_;
     Parts parts_;
-    bool subtract_ = false;
+    enum class Blend { Normal, Subtract, Soften } blend_ = Blend::Normal;
     std::uint16_t anchor_ = 0;
     int frames_ = 1;
     float frame_ms_ = 1.0f;

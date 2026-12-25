@@ -47,13 +47,16 @@ public:
     bool SoundEffect() const;                // +0x64
     bool SetSoundEffect(bool on);            // +0x60
 
+    // For what the table does not have, such as each user's settings. Call Save after
+    // changing it.
     const xmw::Registry& registry() const { return registry_; }
+    xmw::Registry& registry() { return registry_; }
+    bool Save() const;
 
 private:
     bool Load(const std::filesystem::path& file);
     void Create();
     void AddMissing();
-    bool Save() const;
 
     std::filesystem::path etc_;
     xmw::Registry registry_;

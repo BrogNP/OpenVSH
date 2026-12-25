@@ -2,7 +2,6 @@
 
 #include "custom_render_plugin/firmware_files.h"
 #include "custom_render_plugin/smooth.h"
-#include "platform/local_time.h"
 
 #include "capture_frag.h"
 #include "fullscreen_vert.h"
@@ -11,7 +10,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <ctime>
 #include <format>
 #include <numbers>
 #include <stdexcept>
@@ -134,17 +132,28 @@ bool IconRenderer::HasIcon(int number) const {
     return number > 0 && number <= IconAssets::kIconCount && has_icon_[number];
 }
 
-void IconRenderer::BeginFrame() {
-    const std::tm local = platform::LocalTime();
-    const float day =
-        static_cast<float>(local.tm_hour * 3600 + local.tm_min * 60 + local.tm_sec) / 86400.0f;
+void IconRenderer::BeginFrame(const Scene& scene, float seconds) {
+    const float day = scene.cycle_day_fraction();
+    // The clock's own steps are too small to see, so only a jump has to ease in.
+    constexpr float kJump = 60.0f / 86400.0f;
+    if (day_ >= 0.0f && std::abs(day - day_) > kJump) {
+        from_ = current_;
+        ease_ = 0.0f;
+    }
+    day_ = day;
+    ease_ = std::min(ease_ + seconds, kEaseSeconds);
     // This is what the default theme does. Custom themes always use the night
     // set and no time colour or brightness curve.
     const DayPhase phase = PhaseAt(day);
     current_ = IconSettings::Blend(settings_.find(phase.from)->second,
                                    settings_.find(phase.to)->second,
                                    Smoothstep(0.0f, 1.0f, phase.blend));
-    time_colour_ = Sample(time_colours_, TimeColourAt(day, local.tm_mon + 1, local.tm_mday));
+    if (ease_ < kEaseSeconds) {
+        current_ = IconSettings::Blend(from_, current_, Smoothstep(0.0f, kEaseSeconds, ease_));
+    }
+    const Moment& moment = scene.moment();
+    time_colour_ =
+        Sample(time_colours_, TimeColourAt(moment.day_fraction, moment.month, moment.day));
     frame_ = (frame_ + 1) % 700;
 }
 

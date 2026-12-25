@@ -124,6 +124,25 @@ The values come from the registry; see [registry.md](registry.md). A choice is s
 
 Audio Multi-Output is saved but does not change the output yet. On the console it also starts a dialog that chooses the connectors (`0xC184C`, `0xC5A78`), which is not built. Neither is the wizard of the first row.
 
+### Theme Settings
+
+Argument 5. The list is `xlist_theme_config`, and its row is remembered in slot 7. `0xB99C` makes the rows. They show the settings of the user who is logged in:
+
+| Row | Title | Setting | Value shown |
+|---|---|---|---|
+| 0 | `msg_theme` | | `msg_theme_default` |
+| 1 | `msg_color` | `0x5F` | `msg_theme_default` for 0, nothing for a colour (`0x12664`) |
+| 2 | `msg_background` | `0x5A` | `msg_theme_default`, `msg_theme_classic`, `msg_wallpaper` |
+| 3 | `msg_font` | `0x5B` | `msg_theme_default`, or `msg_font_01` for 3 and `msg_font_02` for 4 |
+
+Only the colour can be changed so far. `0x11F50` opens `page_optionmenu` for it, at `grid[0x47B]`, and uses `plane_menu0_center`. That page holds planes for several menus without rows, which code fills in; its events are called `Menu::cb…`.
+
+- There are 13 rows: `msg_theme_default`, then the character U+25A0 twelve times, each in a colour of its own and at size `grid[0x468]` (31).
+- The panel opens on the saved colour. Once the cursor has rested for 500 ms on a row, the background shows its colour (timer `0x18`).
+- Cross (`0x135E0`) plays `snd_decide`, shows the colour and saves it. Circle (`0x12474`) plays `snd_cancel` and goes back to the saved one.
+
+`custom_render_plugin` gets the number as event 0, sub-event 6 (`0x15B54`), and keeps it at `0xA03B8`. 0 follows the clock. For 1 to 12, `0x11C58` takes noon on the first of that month instead of the time, for the backdrop, the wave, the icons and the system colour. The change takes 1 second. During the cold boot and the first 5 seconds nothing happens, and the first tick of the clock after that applies it.
+
 ## The side panel
 
 Options open in `vsh::OptionMenu`, from `vshcommon` in `vsh.elf` (`0x345000` to `0x34A400`). Ported in `src/vsh/option_menu.cpp`. Numbers are for 1080 lines.
@@ -153,7 +172,9 @@ In our code, a settings page opens its panel with `OpenOptions` and closes it wi
 
 `basic_plugins` keeps the colour (`0x4FDFC`, at first 0.32, 0.36, 0.37), and `custom_render_plugin` `0x10900` sets it. It takes a colour for the time of year from a table of 12 (`0x91AA0`), interpolated through the month, and mixes it with (0.30, 0.30, 0.32) by a share for each hour (`0x91B30`). Ported in `src/custom_render_plugin/system_colour.cpp`.
 
-Not done: the colour used while music plays, and the panel's fade over 1000 ms when the colour changes (`0x346D84`). Ours follows the colour directly.
+When the colour changes, an open panel fades to it over 1000 ms on curve 3 (`0x346D84`).
+
+Not done: the colour used while music plays.
 
 ## Still to trace
 

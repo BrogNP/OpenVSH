@@ -1,69 +1,62 @@
 # OpenVSH
 
-OpenVSH aims to reproduce the everyday operation of the PS3 shell as closely as possible on x86-64. Windows is the first target. A dedicated Linux gaming session is a longer-term goal.
+OpenVSH is a faithful port of the latest PS3 shell (VSH, firmware 4.93) to PC. It is meant as an accurate base that you can modify for your own purposes, such as adding support for your own game library.
 
-## Build and run
+The end goal is a complete UI: every Settings menu, and all of PAF, the console's UI framework, ported. Much of it is still missing.
 
-You need Windows, Visual Studio with C++, CMake 3.25 or newer, a GPU with Vulkan 1.3, and your own 4.93 `dev_flash` folder. The first configure downloads zlib, volk, glslang, FreeType and the Vulkan headers.
+Some things a real PS3 does are stubbed on purpose:
 
-```
-cmake -S . -B build -DOPENVSH_FIRMWARE_DIR=<dev_flash folder>
-cmake --build build --config Debug --parallel
-ctest --test-dir build -C Debug -j 2
-build\Debug\vsh.exe
-```
+- signing in to PSN;
+- installing and running PS3 software, including apps such as YouTube;
+- anything that depends on the console's hardware, such as HDMI or SCART output settings.
 
-CMake writes the firmware folder to `firmware.txt` beside `vsh.exe`. Edit that file, set `OPENVSH_FIRMWARE` or pass `--firmware <folder>` to use another.
+Windows is the first target. A dedicated Linux gaming session is a longer-term goal.
 
-Settings are kept in `dev_flash2/etc/xRegistry.sys` beside `vsh.exe`, in the console's own format. Delete `dev_flash2` to go back to the defaults.
+## Getting started
 
-`vsh.exe` plays the cold boot sequence with its logo and sound, then shows the XMB over the wave, whose colours follow the clock. The clock is at the top right. The arrow keys or a controller (Xbox, DualShock 4 or DualSense, with the directional buttons or the left stick) move through the categories and their rows, with the menu sounds. Choosing a row does nothing yet, and text is in US English only. Plugins that do not exist yet are reported as missing.
+You need Windows, a GPU with Vulkan 1.3, the [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe) and the 4.93 `PS3UPDAT.PUP`.
 
-The wave needs one table from inside the firmware's `custom_render_plugin.sprx`. Decrypt that file with your own tools, run the script below, then configure CMake again. Without the table there is no wave and there are no sparkles.
+The first time `vsh.exe` starts with no firmware, a setup window asks for the PUP. Choose it or drop it on the window. Its `dev_flash` is unpacked into the `dev_flash` folder beside `vsh.exe`, apart from the console's programs, which OpenVSH replaces with its own libraries. Keep `vsh.exe` in a folder you can write to. Installed firmware is never replaced: to install again, unzip OpenVSH into a new folder.
 
-```
-python tools/extract_wave_start.py <decrypted elf> local/fw493/wave_lines_start.bin
-```
+To build it yourself, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
-Options for development:
+## What works so far
 
-| Option | Effect |
-|---|---|
-| `--skip-boot` | Goes straight to the XMB |
-| `--time 2026-08-02T23:00` | Sets the clock |
-| `--keys RR.D` | Presses left (`L`), right (`R`), up (`U`), down (`D`), cross (`X`) or circle (`O`) by itself; a dot waits |
-| `--frames 300` | Quits after that many frames |
-| `--record-sound <file>` | Writes what is played as raw 32-bit floats at 48 kHz |
-| `--show-layout` | Draws a box where each category icon belongs |
+It is an early base. Today you can move through the XMB and view what is in it, and change very little.
 
-## Follow the entry point
+- First-start setup from a `PS3UPDAT.PUP`
+- The cold boot sequence, with its logo and sound
+- The XMB: categories, rows, icons, text, menu sounds and the clock
+- The wave and sparkles, in colours that follow the time
+- Theme Settings: changing the colour of the XMB, which is saved for the user
+- Sound Settings: turning the key tone on and off
 
-Start with the decrypted VSH executable and PS3 libraries already loaded in Ghidra. Follow startup from the executable entry point to the first frame where the shell responds to navigation. Let the observed call sequence guide implementation order.
+Not yet: most other rows and Settings menus, and languages other than US English. Parts that do not exist yet are reported in the log as missing.
 
-1. Record the firmware version, executable hash, and Ghidra image base so addresses can be reproduced.
-2. Locate the executable entry point. Check whether it points to code or a PowerPC function descriptor. Record the first instruction address and any initial TOC context.
-3. Trace startup calls in order. Separate runtime setup from shell initialization and resolve imports against the loaded libraries.
-4. Follow thread creation, callback registration, and module loading across boundaries. Identify what creates the initial UI, presents the first frame, and handles the first navigation input.
-5. Implement the smallest native startup path supported by the trace. Document any temporary stubs and the behaviour they omit.
+## Controls
 
-Keep the trace in `docs/research/startup.md`. For each step, record the module, address, caller, observed effect, and next call or callback. Mark inferred names and unresolved branches explicitly.
+Use the arrow keys, or an Xbox, DualShock 4 or DualSense controller (directional buttons or left stick). On the keyboard, Enter is cross, Esc or Backspace is circle, Tab is triangle and Space is square. F11 switches to full screen and back. The picture stays 16:9, with black bars where the window has another shape.
 
-**First milestone** — Trace one navigation input from startup through the visible selection change, then reproduce that sequence in the Windows build.
+## Your data
 
-## Parity before customization
+The first start makes a user called "User", as on the console. Settings are kept in `dev_flash2/etc/xRegistry.sys` beside `vsh.exe`, in the console's own format, and users have a folder in `dev_hdd0/home`. Delete both to go back to the defaults.
 
-Firmware 4.93 is the baseline. Compare the same input sequences on the reference system and OpenVSH. Check initial focus, navigation order, held-button repeat, transition timing, cancellation, and focus restoration. Record mismatches and turn repeatable cases into regression tests.
+## Problems
 
-Keep PC-specific features such as game discovery and custom launch actions optional so the baseline remains easy to test.
+Fatal errors are shown in a message box. Everything else is written to `vsh.log` beside `vsh.exe`.
 
-## Native architecture
+## Made with AI
 
-Use C++23, CMake, and Vulkan. Keep window creation, input, audio, and process launching behind small platform interfaces. Start with Win32 and keep Windows types out of shell logic. Avoid a hard dependency on SDL or a particular Linux compositor. Match the firmware's module layout, with one shared library per reimplemented `.sprx`; see `docs/architecture.md`.
+This project was built with the help of AI.
 
-## Background waves
+## Documentation
 
-Reproduce the original PS3 wave. Use [Nagare](https://github.com/bungholesurfers/Nagare) (MIT) as the reference and port it to C++23 and Vulkan. See `docs/research/wave.md` for its known differences from the console and how to close them. Keep the background renderer independent of shell startup.
+- [CONTRIBUTING.md](CONTRIBUTING.md): building, ground rules and releases
+- [docs/architecture.md](docs/architecture.md): how firmware modules map to DLLs
+- [docs/research/](docs/research/): what has been learned from the firmware
 
-## Research materials
+The background wave is ported from [Nagare](https://github.com/bungholesurfers/Nagare) (MIT).
 
-Keep firmware binaries, extracted assets, and Ghidra projects local. Store research notes, behavioural tests, and original implementation code in this project.
+## License
+
+[MIT](LICENSE): use, change, fork and share the code as you like, keeping the copyright notice. It does not cover the firmware, or Sony's keys in `src/pup/keys.h`. Third-party code is listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).

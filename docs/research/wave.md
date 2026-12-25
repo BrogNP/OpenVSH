@@ -52,10 +52,10 @@ The user's 4.93 `vsh/resource/qgl/lines.qrc` (SHA-256 `dc6f6e303a930d03cb110c7dc
 | Month backdrops, rim light, noise and sparkle textures | `lines.qrc` | Read directly |
 | Shaders (`.vpo`, `.fpo`) | `lines.qrc` | Compiled for the PS3 GPU. Reimplement for Vulkan, using Nagare as the reference |
 | Wave surface and particle programs (`spline.elf`, `particles.elf`) | `lines.qrc` | SPU code. Reimplement in C++, using Nagare as the reference |
-| Starting state of the wave lines | `custom_render_plugin.sprx`, not `lines.qrc` | The installed file is encrypted, so the state is extracted from a decrypted copy |
+| Starting state of the wave lines | `custom_render_plugin.sprx`, not `lines.qrc` | The installed file is encrypted, so `vsh` decrypts it to read the state |
 
 ### Starting state of the wave lines
 
 In the decrypted 4.93 `custom_render_plugin.sprx.elf`, at `0x97C18`: 361 positions, followed at `0x98D04` by 361 velocities. Each is three big-endian 32-bit floats, 8,664 bytes in total. This replaces Nagare's generated start.
 
-`tools/extract_wave_start.py` writes it to `local/fw493/wave_lines_start.bin`. The build copies it beside our plugin as `custom_render_plugin.wave`. It is firmware data, so do not commit it.
+`vsh` decrypts the installed module at startup and writes the table beside our plugin as `custom_render_plugin.wave`. It is firmware data, so do not commit it.

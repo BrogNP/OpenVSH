@@ -338,6 +338,9 @@ std::expected<std::vector<TextImage>, std::string> PhFont::DrawLines(std::u16str
         const float height = pitch * static_cast<float>(lines->size()) - style.line_spacing;
         top = std::round(std::ceil(height) * 0.5f);  // 0x38F150 rounds it up first
     }
+    if (vertical == anchor::Bottom) {
+        top = std::ceil(pitch * static_cast<float>(lines->size()) - style.line_spacing);
+    }
     std::vector<TextImage> images;
     for (const std::u16string& line : *lines) {
         images.push_back(DrawAt(line, style.size, style.anchor, top));

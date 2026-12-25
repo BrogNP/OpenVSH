@@ -33,7 +33,13 @@ public:
     void SetIcon(gfx::TextureId texture) { texture_ = texture; }
     void SetIcon(std::unique_ptr<CustomDraw> icon) { custom_ = std::move(icon); }
     void SetIconSize(const Vec3& size) { icon_size_ = size; }  // style 0x64, when focused
+    // An image to subtract behind the icon, as large as it. Slot 0xE of the row.
+    void SetShadow(gfx::TextureId texture) { shadow_ = texture; }
+    // One over the icon with a size of its own, when focused. Slot 3.
+    void SetBadge(gfx::TextureId texture, const Vec3& size) { badge_ = {texture, size}; }
     void SetTextX(float x) { text_x_[0] = text_x_[1] = x; }    // style 0x69
+    // Style 0x6C.
+    void SetValuePosition(float x, float y) { text_x_[2] = x, text_y_[2] = y; }
     // Logs and shows nothing if the text cannot be drawn.
     void SetText(Text which, std::u16string_view text);
     void SetTitleWidth(float width) { text_width_[1] = width; }
@@ -45,6 +51,31 @@ public:
     void SetFocusedAlpha(Text which, float alpha);
     // Fades the icon in. Style 0x1000021.
     void FadeInIcon(float duration_ms, const FrameClock& clock);
+
+    // Pictures and short texts that follow a part of the row. paf_0xD8E06B04.
+    struct Extra {
+        enum class To {
+            Row,          // a child of the row, which stays where it is
+            Icon,         // 0x71: moves, grows and fades with the icon
+            Description,  // 0x380: starts where the description does, and fades with it
+        };
+        To to = To::Row;
+        Vec3 offset;                          // of its centre
+        Vec3 size;                            // of the picture
+        std::optional<gfx::TextureId> texture;
+        std::optional<Vec3> parts;            // the picture's own size, if cut in three along x
+        std::array<float, 4> colour{1.0f, 1.0f, 1.0f, 1.0f};
+        std::u16string text;                  // instead of the picture
+        float text_size = 0.0f, wrap_width = 0.0f;
+        std::uint16_t anchor = anchor::Centre | anchor::Middle;
+    };
+    // Adds one, or replaces the one with this name and keeps its opacity. New ones appear
+    // over `fade_ms`, after a wait.
+    void SetExtra(const std::string& name, const Extra& extra, float fade_ms, float delay_ms,
+                  const FrameClock& clock);
+    void FadeExtra(const std::string& name, float alpha, float ms, const FrameClock& clock);
+    void RemoveExtra(const std::string& name) { extras_.erase(name); }
+    bool HasExtra(const std::string& name) const { return extras_.contains(name); }
 
     // 0x3B8800 and 0x3B877C. A duration of 0 applies at once.
     void SetFocused(bool focused, float duration_ms, const FrameClock& clock);
@@ -85,6 +116,8 @@ private:
 
     std::optional<gfx::TextureId> texture_;
     std::unique_ptr<CustomDraw> custom_;
+    std::optional<gfx::TextureId> shadow_;
+    std::optional<std::pair<gfx::TextureId, Vec3>> badge_;
     Vec3 icon_size_;
     std::array<float, kTexts> text_x_{};
     std::array<float, kTexts> text_y_;
@@ -93,6 +126,15 @@ private:
     std::array<float, kTexts> unfocused_alpha_{1.0f, 1.0f, 1.0f, 1.0f};
     std::array<float, kTexts> focused_alpha_{1.0f, 1.0f, 1.0f, 1.0f};
     std::array<std::vector<Line>, kTexts> lines_;
+    struct ExtraState {
+        Extra extra;
+        std::vector<Line> lines;
+        AnimatedValue alpha{0.0f};
+        float wait_ms = 0.0f, fade_ms = 0.0f;  // until it appears
+    };
+    std::map<std::string, ExtraState> extras_;
+    void DrawExtra(DrawContext& context, const ExtraState& state, const Vec3& at, float alpha,
+                   float description) const;
 
     bool focused_ = false;
     State now_{};
@@ -128,6 +170,8 @@ public:
     std::function<void(int now, int before)> on_focus_change;
     // The focused row was chosen, or its button is still held.
     std::function<void(bool repeat)> on_push;
+    // The triangle button, and circle, which only submenus listen to.
+    std::function<void()> on_menu, on_cancel;
     std::function<void()> on_push_sound;  // before it, once: 0x80007
 
     // Replaces every row at once. 0x3B0FE4 followed by 0x3B0EEC.

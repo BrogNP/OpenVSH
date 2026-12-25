@@ -66,8 +66,13 @@ public:
 
     // Fades every category and the current rows. A duration of 0 applies at once.
     // 0x3ACAFC and 0x3ACAE4.
-    void ShowFade(float duration_ms, const FrameClock& clock) { SetFade(1.0f, duration_ms, clock); }
+    void ShowFade(float duration_ms, const FrameClock& clock, float delay_ms = 0.0f) {
+        SetFade(1.0f, duration_ms, clock, delay_ms);
+    }
     void HideFade(float duration_ms, const FrameClock& clock) { SetFade(0.0f, duration_ms, clock); }
+    // Moves the bar to this many steps (factor 0x19) in front of its place, which takes
+    // it out of the picture. A duration of 0 applies at once.
+    void SetNear(float steps, float duration_ms, const FrameClock& clock, float delay_ms = 0.0f);
 
     // Makes room for submenus: the bar moves left, only the selected category keeps
     // its icon, and its name and row texts fade. 0 goes back. xmb_plugin 0x2838.
@@ -124,7 +129,8 @@ private:
     Vec3 ListPosition(int index) const;  // in layout space
     float ListX(int index) const;
     void Jump(int index);  // 0x3ADB30
-    void SetFade(float alpha, float duration_ms, const FrameClock& clock);  // 0x3ACA08
+    void SetFade(float alpha, float duration_ms, const FrameClock& clock,
+                 float delay_ms = 0.0f);  // 0x3ACA08
     void Scroll(int step, float duration_ms, const FrameClock& clock);
 
     std::vector<List> lists_;
@@ -141,6 +147,8 @@ private:
     float gap_right_;  // factor 12, the same for lists after it
     float depth_x_;    // factor 22, how far the bar moves for each submenu
     float depth_y_;    // factor 26, how far the other lists move
+    float near_;       // factor 25
+    float target_x_ = 0.0f, target_z_ = 0.0f;  // of shift_
     float label_y_;
     float label_size_;
 };

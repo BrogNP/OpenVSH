@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <limits>
 #include <numeric>
 
 namespace explore {
@@ -11,11 +12,11 @@ namespace {
 
 constexpr std::string_view kSelect = "sel://localhost/";
 
-// These list stored media, games, friends, chats and downloads. Nothing
-// provides them yet, so they are empty, as on a new console.
+// These list stored media, games, chats and downloads. Nothing provides them yet, so
+// they are empty, as on a new console. xcb:// also lists friends and messages.
 constexpr std::string_view kEmptyProviders[] = {
     "xcb://localhost/", "xil://localhost/", "ese://localhost/",
-    "now://localhost/", "chat://localhost/", "user://localhost/users",
+    "now://localhost/", "chat://localhost/",
 };
 
 const std::map<std::string, std::string>* Attributes(const xmbml::View& view,
@@ -23,6 +24,8 @@ const std::map<std::string, std::string>* Attributes(const xmbml::View& view,
     const auto found = view.attributes.find(name);
     return found == view.attributes.end() ? nullptr : &found->second;
 }
+
+char Fold(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; }
 
 std::vector<Row> ReadRows(std::string_view url, const LoadFile& load) {
     const auto hash = url.find('#');
@@ -39,8 +42,114 @@ std::vector<Row> ReadRows(std::string_view url, const LoadFile& load) {
         Row& row = rows.emplace_back(entry.type);
         const std::string& name = entry.attr.empty() ? entry.key : entry.attr;
         if (const auto* attributes = Attributes(*view, name)) row.attributes = *attributes;
+        if (!entry.src.empty()) row.attributes["file"] = std::string(url.substr(0, hash));
+        if (!entry.src.empty()) row.attributes["src"] = entry.src;
     }
     return rows;
+}
+
+Row FriendRow(const np::Person& person, const Console& console) {
+    const auto unread = std::ranges::count_if(console.messages, [&](const np::Message& message) {
+        return !message.sent && !message.read && message.person == person.id;
+    });
+    return {.type = "x-xcb/person",
+            .attributes = {{"id", person.id},
+                           {"name", person.name},
+                           {"avatar", person.avatar},
+                           {"presence", std::to_string(static_cast<int>(person.presence))},
+                           {"in_game", person.in_game ? "1" : ""},
+                           {"detail", person.detail},
+                           {"comment", person.comment},
+                           {"plus", person.plus ? "1" : ""},
+                           {"last_seen", std::to_string(person.last_seen.count())},
+                           {"unread", std::to_string(unread)}}};
+}
+
+// The friends a query asks for, by name. Only the order that is chosen has any.
+std::vector<Row> Friends(std::string_view query, const Console& console) {
+    constexpr std::string_view kStatus = "Person:Common.stat.status ";
+    const auto status = query.find(kStatus);
+    const bool named = query.contains("friend_named");
+    if (status == query.npos || named != console.friends_by_name) return {};
+    const std::string_view wanted = query.substr(status + kStatus.size());
+    const int low = wanted.front() - '0';
+    const int high = named && wanted.size() > 2 ? wanted[2] - '0' : low;
+    std::vector<np::Person> found;
+    for (const np::Person& person : console.friends) {
+        const int presence = static_cast<int>(person.presence);
+        if (presence >= low && presence <= high) found.push_back(person);
+    }
+    std::ranges::stable_sort(found, [](const np::Person& a, const np::Person& b) {
+        return std::ranges::lexicographical_compare(a.name, b.name, {}, Fold, Fold);
+    });
+    // The offline ones by when they were last there (sort=-timeLastUsed).
+    if (query.contains("sort=-Person:Common.stat.timeLastUsed")) {
+        std::ranges::stable_sort(found, {}, [](const np::Person& person) {
+            const auto ago = person.last_seen.count();
+            return ago < 0 ? std::numeric_limits<decltype(person.last_seen.count())>::max() : ago;
+        });
+    }
+    std::vector<Row> rows;
+    for (const np::Person& person : found) rows.push_back(FriendRow(person, console));
+    return rows;
+}
+
+template <typename Wanted>
+std::vector<Row> Messages(const Console& console, Wanted wanted) {
+    std::vector<Row> rows;
+    for (const np::Message& message : console.messages) {
+        if (!wanted(message)) continue;
+        const auto other = std::ranges::find(console.friends, message.person, &np::Person::id);
+        rows.push_back({.type = "x-xcb/message",
+                        .attributes = {{"id", message.id},
+                                       {"person", message.person},
+                                       {"name", other == console.friends.end() ? "" : other->name},
+                                       {"subject", message.subject},
+                                       {"body", message.body},
+                                       {"time", std::to_string(message.time)},
+                                       {"sent", message.sent ? "1" : ""},
+                                       {"read", message.read ? "1" : ""}}});
+    }
+    return rows;
+}
+
+// The rows of a query. `file` is where it stands.
+std::vector<Row> Query(const std::string& file, const std::string& src, const LoadFile& load,
+                       const Console& console) {
+    if (src.starts_with('#')) return ReadRows(file + src, load);
+    if (src.starts_with(kSelect)) {
+        const auto target = Select(src, console);
+        return target ? ReadRows(*target, load) : std::vector<Row>();
+    }
+    if (src.starts_with("xcb://localhost/query?") && src.contains("friend_")) {
+        return Friends(src, console);
+    }
+    if (src == "user://localhost/create") return {{.type = "x-user/user", .attributes = {}}};
+    if (src == "user://localhost/users") {
+        std::vector<Row> rows;
+        for (const Person& person : console.people) {
+            Row& row = rows.emplace_back("x-user/user");
+            row.attributes = {
+                {"id", person.id}, {"name", person.name}, {"avatar", person.avatar}};
+            if (person.logged_in) row.attributes["logged_in"] = "1";
+        }
+        return rows;
+    }
+    if (std::ranges::none_of(kEmptyProviders, [&](std::string_view provider) {
+            return src.starts_with(provider);
+        })) {
+        paf::Log("explore_plugin: nothing provides {}", src);
+    }
+    return {};
+}
+
+// What the rows for signing in look like depends on it. 0x186A98.
+void SetSignIn(Row& row, const Console& console) {
+    if (row.type != "x-xmb/xmlnpsignup" || row.attribute("info") != "regcam_reg") return;
+    row.attributes["account"] = console.signed_in     ? "signed_in"
+                                : console.signing_in  ? "signing_in"
+                                : console.has_account ? "yes"
+                                                      : "";
 }
 
 }  // namespace
@@ -113,21 +222,45 @@ std::vector<Segment> ReadCategory(std::string_view url, const LoadFile& load,
                 std::from_chars(text.data(), text.data() + text.size(), segment.priority);
             }
         }
-        if (entry.src.starts_with('#')) {
-            segment.rows = ReadRows(std::string(name) + entry.src, load);
-        } else if (entry.src.starts_with(kSelect)) {
-            if (const auto target = Select(entry.src, console)) {
-                segment.rows = ReadRows(*target, load);
-            }
-        } else if (entry.src == "user://localhost/create") {
-            segment.rows.push_back({.type = "x-user/user", .attributes = {}});
-        } else if (std::ranges::none_of(kEmptyProviders, [&](std::string_view provider) {
-                       return entry.src.starts_with(provider);
-                   })) {
-            paf::Log("explore_plugin: nothing provides {}", entry.src);
-        }
+        segment.rows = Query(std::string(name), entry.src, load, console);
+        for (Row& row : segment.rows) SetSignIn(row, console);
     }
     return segments;
+}
+
+bool IsFolder(const Row& row) {
+    // Lists that nothing provides stay closed, unless they say what they lack.
+    return row.type == "x-xcb/person" || row.type == "x-xmb/xmlmessagelist" ||
+           (row.type == "x-xmb/folder-pixmap" &&
+            (row.attribute("child") == "segment" || !row.attribute("str_noitem").empty()));
+}
+
+std::vector<Segment> ReadFolder(const Row& row, const LoadFile& load, const Console& console) {
+    if (row.type == "x-xcb/person") {
+        // xcb://localhost/query?sort=-Message:Common.timeCreated&cond=Ae+Message:Message.other
+        const std::string id(row.attribute("id"));
+        return {{.key = "messages", .rows = Messages(console, [&](const np::Message& message) {
+                     return message.person == id;
+                 })}};
+    }
+    if (row.type == "x-xmb/xmlmessagelist") {
+        const bool sent = row.attribute("info") == "send";
+        return {{.key = "messages", .rows = Messages(console, [&](const np::Message& message) {
+                     return message.sent == sent;
+                 })}};
+    }
+    const std::string file(row.attribute("file")), src(row.attribute("src"));
+    if (row.attribute("child") == "segment") return ReadCategory(file + src, load, console);
+    return {{.key = "rows", .rows = Query(file, src, load, console)}};
+}
+
+std::string Identity(const Row& row) {
+    for (const char* const name : {"id", "info", "title_rsc", "content_type"}) {
+        if (const auto value = row.attribute(name); !value.empty()) {
+            return row.type + ' ' + std::string(value);
+        }
+    }
+    return row.type;
 }
 
 std::vector<std::size_t> LoadOrder(const std::vector<Segment>& segments) {

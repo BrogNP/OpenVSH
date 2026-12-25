@@ -64,6 +64,8 @@ endfunction()
 # Shared by vsh and the tests. Plugins never link this; they import from vsh.
 add_library(vsh_core OBJECT
     src/cxml/qrc.cpp
+    src/np/service.cpp
+    src/paf/controls.cpp
     src/paf/custom_render.cpp
     src/paf/font.cpp
     src/paf/gim.cpp
@@ -79,23 +81,30 @@ add_library(vsh_core OBJECT
     src/paf/sound.cpp
     src/paf/text.cpp
     src/paf/timer.cpp
+    src/paf/unicode.cpp
     src/paf/view.cpp
     src/paf/widget.cpp
     src/paf/xm_bar.cpp
     src/paf/xm_list.cpp
     src/platform/local_time.cpp
     src/platform/path_resolver.cpp
+    src/pup/pup.cpp
     src/vsh/date_time.cpp
+    src/vsh/firmware.cpp
+    src/vsh/message_dialog.cpp
     src/vsh/option_menu.cpp
     src/vsh/startup.cpp
     src/xmw/registry.cpp
-    src/xsetting/settings.cpp)
+    src/xsetting/settings.cpp
+    src/xuser/users.cpp)
 target_include_directories(vsh_core PUBLIC src)
 target_compile_definitions(vsh_core PUBLIC PAF_BUILD)
 target_link_libraries(vsh_core PUBLIC zlibstatic freetype)
 target_include_directories(vsh_core PRIVATE ${zlib_SOURCE_DIR} ${zlib_BINARY_DIR})
 if(WIN32)
-    target_sources(vsh_core PRIVATE src/platform/win32/library.cpp)
+    target_sources(vsh_core PRIVATE src/platform/win32/crypto.cpp
+        src/platform/win32/library.cpp)
+    target_link_libraries(vsh_core PUBLIC bcrypt)
 else()
     message(FATAL_ERROR "Only the Windows platform layer exists so far.")
 endif()
@@ -124,13 +133,20 @@ add_executable(vsh
     src/vsh/main.cpp
     src/gfx/renderer.cpp
     src/platform/win32/audio.cpp
+    src/platform/win32/console.cpp
     src/platform/win32/gamepad.cpp
+    src/platform/win32/setup.cpp
     src/platform/win32/window.cpp)
-target_link_libraries(vsh PRIVATE vsh_core volk avrt hid ole32 xinput)
+target_link_libraries(vsh PRIVATE vsh_core volk avrt comctl32 comdlg32 hid ole32 shell32 xinput)
 target_include_directories(vsh INTERFACE src)
 target_compile_definitions(vsh PRIVATE UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
 target_compile_definitions(volk PUBLIC VK_USE_PLATFORM_WIN32_KHR)
 set_target_properties(vsh PROPERTIES ENABLE_EXPORTS ON)
+# Only Debug builds open a console. The others log to vsh.log and keep using main().
+set_target_properties(vsh PROPERTIES WIN32_EXECUTABLE "$<NOT:$<CONFIG:Debug>>")
+if(MSVC)
+    target_link_options(vsh PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/ENTRY:mainCRTStartup>")
+endif()
 openvsh_warnings(vsh)
 openvsh_add_shaders(vsh src/gfx/shaders/sprite.vert src/gfx/shaders/sprite.frag)
 
@@ -145,7 +161,8 @@ endfunction()
 
 openvsh_add_sprx(basic_plugins
     src/basic_plugins/basic_plugins.cpp
-    src/basic_plugins/busy.cpp)
+    src/basic_plugins/busy.cpp
+    src/basic_plugins/navi.cpp)
 openvsh_add_sprx(paf_ext src/paf_ext/ac3.cpp src/paf_ext/paf_ext.cpp)
 openvsh_add_sprx(raf src/raf/player.cpp src/raf/raf.cpp src/raf/scene.cpp)
 openvsh_add_shaders(raf src/raf/shaders/sce01.frag src/raf/shaders/sce01.vert)
@@ -157,15 +174,19 @@ openvsh_add_sprx(xmb_plugin
 openvsh_add_sprx(explore_plugin
     src/explore_plugin/category.cpp
     src/explore_plugin/explore_plugin.cpp
+    src/explore_plugin/friend_rows.cpp
     src/explore_plugin/rows.cpp
     src/xmbml/xmbml.cpp)
+openvsh_add_sprx(user_plugin src/user_plugin/user_plugin.cpp)
+openvsh_add_sprx(npsignin_plugin src/npsignin_plugin/npsignin_plugin.cpp)
 openvsh_add_sprx(category_setting_plugin
     src/category_setting_plugin/category_setting_plugin.cpp
     src/category_setting_plugin/setting_list.cpp)
 openvsh_add_sprx(sysconf_plugin
     src/sysconf_plugin/setting_page.cpp
     src/sysconf_plugin/sound_config.cpp
-    src/sysconf_plugin/sysconf_plugin.cpp)
+    src/sysconf_plugin/sysconf_plugin.cpp
+    src/sysconf_plugin/theme_config.cpp)
 openvsh_add_sprx(custom_render_plugin
     src/custom_render_plugin/custom_render_plugin.cpp
     src/custom_render_plugin/firmware_files.cpp
@@ -198,19 +219,6 @@ openvsh_add_shaders(custom_render_plugin
     src/custom_render_plugin/shaders/particle_quad.vert
     src/custom_render_plugin/shaders/wave.frag
     src/custom_render_plugin/shaders/wave.vert)
-
-# A table inside the firmware's custom_render_plugin.sprx, so the user has to
-# supply it. It goes next to our plugin; without it there is no wave.
-set(OPENVSH_WAVE_START "${CMAKE_SOURCE_DIR}/local/fw493/wave_lines_start.bin" CACHE FILEPATH
-    "What tools/extract_wave_start.py wrote.")
-if(EXISTS "${OPENVSH_WAVE_START}")
-    add_custom_command(TARGET custom_render_plugin POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${OPENVSH_WAVE_START}"
-            "$<TARGET_FILE_DIR:custom_render_plugin>/custom_render_plugin.wave"
-        VERBATIM)
-else()
-    message(STATUS "OPENVSH_WAVE_START is missing, so there will be no wave")
-endif()
 
 enable_testing()
 add_subdirectory(tests)

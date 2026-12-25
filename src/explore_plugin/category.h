@@ -1,5 +1,6 @@
 #pragma once
 
+#include "np/service.h"
 #include "xmbml/xmbml.h"
 
 #include <functional>
@@ -10,6 +11,12 @@
 #include <vector>
 
 namespace explore {
+
+// Somebody who uses the console.
+struct Person {
+    std::string id, name, avatar;
+    bool logged_in = false;
+};
 
 // What decides which rows appear. These defaults describe a retail console
 // that has never been online.
@@ -22,11 +29,19 @@ struct Console {
     // (/setting/game/ps2emuSaveUtility), with their defaults.
     bool media_servers = true;
     bool ps2_saves = false;
+    std::vector<Person> people;
+    bool signing_in = false;
+    std::vector<np::Person> friends;
+    std::vector<np::Message> messages;  // newest first
+    // root.sort_selected.friend_named rather than friend_presence.
+    bool friends_by_name = false;
 };
 
 struct Row {
     std::string type;  // such as x-xmb/xmlplaylist
     std::map<std::string, std::string> attributes;
+
+    bool operator==(const Row&) const = default;
 
     // Empty when absent.
     std::string_view attribute(const std::string& name) const {
@@ -52,6 +67,13 @@ std::optional<std::string> Select(std::string_view url, const Console& console);
 // The segments of a category, in display order. `url` is "file.xml#view".
 std::vector<Segment> ReadCategory(std::string_view url, const LoadFile& load,
                                   const Console& console);
+
+// Whether a row opens a list of its own, and what is in it.
+bool IsFolder(const Row& row);
+std::vector<Segment> ReadFolder(const Row& row, const LoadFile& load, const Console& console);
+
+// Tells rows of one list apart when it is read again.
+std::string Identity(const Row& row);
 
 // Indices into `segments` in the order they load. 0x484E4.
 std::vector<std::size_t> LoadOrder(const std::vector<Segment>& segments);

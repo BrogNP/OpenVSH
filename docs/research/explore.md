@@ -85,7 +85,7 @@ The type table is at `0x27B9E0`. In each class's vtable, slot 17 fills the row i
 
 Icons are `grid[0x10F]` × `grid[0x115]` (194), and text starts at `grid[0x12E]` (116). The Store and Plus icons are instead 160 × 160 and What's New 164 × 127, in units of factor 5. Images other than Photo Gallery's fade in over 200 ms.
 
-Where we differ: the firmware first shrinks `hakoniwa.png` to 178 pixels and `yourchannels.png` to 160 before drawing them at the sizes above; we draw the originals at those sizes. The save data and PS Vita rows also show the user's name as a description, but there are no users here yet.
+Where we differ: the firmware first shrinks `hakoniwa.png` to 178 pixels and `yourchannels.png` to 160 before drawing them at the sizes above; we draw the originals at those sizes. The save data and PS Vita rows also show the name of the user who is logged in, as a description.
 
 ## Settings
 
@@ -116,7 +116,7 @@ Icons are `grid[0x364]` × `grid[0x365]` (176) and text starts at `grid[0x12E]`.
 ## Not done
 
 - What rows do when chosen, and the option menu.
-- Users, and restoring the last focused row.
+- Choosing a user (see [users.md](users.md)), and restoring the last focused row.
 - Stored content, discs, and anything that needs the network.
 - The background picture and explanation behind a focused Store, Photo Gallery, What's New or Sign Up row (`0x1A1D84`), and the explanation under Remote Play (`0x18C3E4`).
 - The registry. Settings have their default values.

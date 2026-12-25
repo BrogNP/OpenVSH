@@ -15,6 +15,7 @@
 #include <array>
 #include <cstring>
 #include <format>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -81,6 +82,8 @@ struct Renderer::Impl {
     VkQueue queue = VK_NULL_HANDLE;
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     VkExtent2D extent{};
+    std::optional<Area> area;
+    std::array<float, 3> around{};
     std::vector<VkImage> images;
     std::vector<VkSemaphore> rendered;  // one per image, since present holds it
     std::array<Frame, kFramesInFlight> frames;
@@ -99,7 +102,7 @@ struct Renderer::Impl {
     std::vector<Released> released;
     std::vector<TextureId> free_textures;
     std::vector<VkPipeline> pipelines;
-    PipelineId sprite{}, subtract{};
+    PipelineId sprite{}, subtract{}, soften{};
     bool stale = true;
 
     explicit Impl(platform::Window& w) : window(w) {}
@@ -576,7 +579,8 @@ struct Renderer::Impl {
         blend.blendEnable = mode != Blend::None;
         blend.srcColorBlendFactor = blend.srcAlphaBlendFactor = from;
         blend.dstColorBlendFactor = blend.dstAlphaBlendFactor = onto;
-        if (mode == Blend::Subtract) {
+        if (mode == Blend::Soften) blend.srcColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
+        if (mode == Blend::Subtract || mode == Blend::Soften) {
             blend.colorBlendOp = VK_BLEND_OP_REVERSE_SUBTRACT;
             blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
         }
@@ -686,19 +690,6 @@ struct Renderer::Impl {
         if (old) vkDestroySwapchainKHR(device, old, nullptr);
         swapchain = created;
         extent = size;
-        for (Texture& texture : textures) {
-            if (!texture.follows_screen || (texture.extent.width == size.width &&
-                                            texture.extent.height == size.height)) {
-                continue;
-            }
-            DestroyTexture(texture);
-            texture.view = VK_NULL_HANDLE;
-            texture.image = VK_NULL_HANDLE;
-            texture.memory = VK_NULL_HANDLE;
-            texture.extent = size;
-            FillTarget(texture);
-        }
-
         std::uint32_t count = 0;
         vkGetSwapchainImagesKHR(device, swapchain, &count, nullptr);
         images.resize(count);
@@ -706,6 +697,28 @@ struct Renderer::Impl {
         for (std::uint32_t i = 0; i < count; ++i) rendered.push_back(CreateSemaphoreHandle());
         stale = false;
         return true;
+    }
+
+    // Gives the screen and what follows it the size they are shown at.
+    void ResizeScreen() {
+        const VkExtent2D size = area ? VkExtent2D{std::max(area->width, 1u),
+                                                  std::max(area->height, 1u)}
+                                     : extent;
+        const auto fits = [&](const Texture& texture) {
+            return !texture.follows_screen || (texture.extent.width == size.width &&
+                                               texture.extent.height == size.height);
+        };
+        if (std::ranges::all_of(textures, fits)) return;
+        vkDeviceWaitIdle(device);
+        for (Texture& texture : textures) {
+            if (fits(texture)) continue;
+            DestroyTexture(texture);
+            texture.view = VK_NULL_HANDLE;
+            texture.image = VK_NULL_HANDLE;
+            texture.memory = VK_NULL_HANDLE;
+            texture.extent = size;
+            FillTarget(texture);
+        }
     }
 
     static void Transition(VkCommandBuffer commands, VkImage image, VkImageLayout from,
@@ -751,15 +764,16 @@ struct Renderer::Impl {
     }
 
     void DrawMarker(VkCommandBuffer commands, const Marker& marker) const {
-        const float sx = static_cast<float>(extent.width) / 1920.0f;
-        const float sy = static_cast<float>(extent.height) / 1080.0f;
+        const VkExtent2D shown = textures.front().extent;
+        const float sx = static_cast<float>(shown.width) / 1920.0f;
+        const float sy = static_cast<float>(shown.height) / 1080.0f;
         const auto pixel = [](float value, std::uint32_t limit) {
             return static_cast<std::int32_t>(std::clamp(value, 0.0f, static_cast<float>(limit)));
         };
-        const std::int32_t left = pixel(marker.x * sx, extent.width);
-        const std::int32_t top = pixel(marker.y * sy, extent.height);
-        const std::int32_t right = pixel((marker.x + marker.width) * sx, extent.width);
-        const std::int32_t bottom = pixel((marker.y + marker.height) * sy, extent.height);
+        const std::int32_t left = pixel(marker.x * sx, shown.width);
+        const std::int32_t top = pixel(marker.y * sy, shown.height);
+        const std::int32_t right = pixel((marker.x + marker.width) * sx, shown.width);
+        const std::int32_t bottom = pixel((marker.y + marker.height) * sy, shown.height);
         if (right <= left || bottom <= top) return;
         VkClearAttachment clear{};
         clear.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -889,12 +903,31 @@ struct Renderer::Impl {
                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         Transition(commands, images[image], VK_IMAGE_LAYOUT_UNDEFINED,
                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-        VkImageBlit region{};
-        region.srcSubresource = region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        region.srcOffsets[1] = region.dstOffsets[1] = {static_cast<std::int32_t>(extent.width),
-                                                       static_cast<std::int32_t>(extent.height), 1};
-        vkCmdBlitImage(commands, screen, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, images[image],
-                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_NEAREST);
+        if (area) {
+            const VkClearColorValue colour{{around[0], around[1], around[2], 1.0f}};
+            const VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            vkCmdClearColorImage(commands, images[image], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                 &colour, 1, &all);
+            // The clear and the copy both write in the same layout.
+            Transition(commands, images[image], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        }
+        // Held to the window, which may have shrunk since the area was worked out.
+        const VkExtent2D size = textures.front().extent;
+        const std::int32_t x = area ? std::max(area->x, 0) : 0, y = area ? std::max(area->y, 0) : 0;
+        const std::int32_t width = std::min(static_cast<std::int32_t>(size.width),
+                                            static_cast<std::int32_t>(extent.width) - x);
+        const std::int32_t height = std::min(static_cast<std::int32_t>(size.height),
+                                             static_cast<std::int32_t>(extent.height) - y);
+        if (width > 0 && height > 0) {
+            VkImageBlit region{};
+            region.srcSubresource = region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            region.srcOffsets[1] = {width, height, 1};
+            region.dstOffsets[0] = {x, y, 0};
+            region.dstOffsets[1] = {x + width, y + height, 1};
+            vkCmdBlitImage(commands, screen, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, images[image],
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_NEAREST);
+        }
         Transition(commands, screen, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         Transition(commands, images[image], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -909,6 +942,7 @@ struct Renderer::Impl {
             !CreateSwapchain()) {
             return false;
         }
+        ResizeScreen();
 
         const Frame& frame = frames[frame_index];
         Check(vkWaitForFences(device, 1, &frame.done, VK_TRUE, UINT64_MAX), "waiting for a frame");
@@ -965,6 +999,7 @@ Renderer::Renderer(platform::Window& window) : impl_(std::make_unique<Impl>(wind
     impl_->sprite = impl_->CreatePipeline(sprite_vert, sprite_frag, Blend::Alpha, Format::Bgra8);
     impl_->subtract =
         impl_->CreatePipeline(sprite_vert, sprite_frag, Blend::Subtract, Format::Bgra8);
+    impl_->soften = impl_->CreatePipeline(sprite_vert, sprite_frag, Blend::Soften, Format::Bgra8);
     g_current = this;
 }
 Renderer::~Renderer() { g_current = nullptr; }
@@ -980,7 +1015,8 @@ TextureId Renderer::CreateTarget(Format format, std::uint32_t width, std::uint32
 }
 
 TextureId Renderer::CreateScreenTarget(Format format) {
-    return impl_->CreateTarget(format, impl_->window.size(), true);
+    const VkExtent2D size = impl_->textures.front().extent;
+    return impl_->CreateTarget(format, {size.width, size.height}, true);
 }
 
 PipelineId Renderer::CreatePipeline(std::span<const std::uint32_t> vertex,
@@ -993,8 +1029,14 @@ void Renderer::ReleaseTexture(TextureId texture) {
     impl_->released.push_back({texture, kFramesInFlight});
 }
 
+void Renderer::SetScreenArea(std::optional<Area> area, std::array<float, 3> around) {
+    impl_->area = area;
+    impl_->around = around;
+}
+
 PipelineId Renderer::SpritePipeline() const { return impl_->sprite; }
 PipelineId Renderer::SubtractPipeline() const { return impl_->subtract; }
+PipelineId Renderer::SoftenPipeline() const { return impl_->soften; }
 
 bool Renderer::Frame(std::span<const Marker> markers, const DrawList& draws) {
     return impl_->DrawFrame(markers, draws);

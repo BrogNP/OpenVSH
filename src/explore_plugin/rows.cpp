@@ -6,7 +6,9 @@
 #include "paf/log.h"
 #include "paf/png.h"
 #include "paf/timer.h"
+#include "paf/unicode.h"
 #include "platform/path_resolver.h"
+#include "xuser/users.h"
 
 #include <cstdlib>
 #include <map>
@@ -43,47 +45,6 @@ constexpr struct {
     {"WNT_XmbItemChatRoomText", 0x42},    {"WNT_XmbItemTrophy", 0x28},
     {"WNT_XmbItemVideoNew", 0x45},
 };
-
-// Textures are never freed, so each is only made once.
-std::optional<gfx::TextureId> MakeTexture(const std::string& name, const paf::View& view) {
-    static std::map<std::string, std::optional<gfx::TextureId>> made;
-    const auto [entry, is_new] = made.try_emplace(name);
-    if (!is_new) return entry->second;
-    const auto image = [&]() -> std::expected<gfx::Image, std::string> {
-        if (!name.starts_with('/')) return view.GetTexture(name);
-        const auto file = platform::PathResolver::Current()->Read(name);
-        if (!file) return std::unexpected(file.error());
-        return paf::ReadPng(*file);
-    }();
-    if (image) {
-        entry->second = paf::CreateTexture(*image);
-    } else {
-        paf::Log("explore_plugin: {}: {}", name, image.error());
-    }
-    return entry->second;
-}
-
-void SetTexture(paf::PhXmItem& item, const std::string& name, const paf::View& view, bool fade) {
-    const auto texture = MakeTexture(name, view);
-    if (!texture) return;
-    item.SetIcon(*texture);
-    if (fade) item.FadeInIcon(kIconFadeMs, paf::FrameClock::Current());
-}
-
-void SetTitle(paf::PhXmItem& item, const std::string& name, const paf::View& view) {
-    if (const auto text = view.GetString(name)) {
-        item.SetText(Text::Title, *text);
-    } else {
-        paf::Log("explore_plugin: {}", text.error());
-    }
-}
-
-// The size of most icons, and where every row's text starts.
-void SetSizes(paf::PhXmItem& item) {
-    const paf::LayoutTable& table = paf::LayoutTable::Current();
-    item.SetIconSize({table.Grid(0x10F), table.Grid(0x115), 0.0f});
-    item.SetTextX(table.Grid(0x12E));
-}
 
 // Icons with a size of their own give it in units of factor 5.
 void SetIconUnits(paf::PhXmItem& item, float width, float height) {
@@ -127,6 +88,15 @@ void BuildFolder(paf::PhXmItem& item, const Row& row, const paf::View& view) {
     BuildDescribed(item, row, view);
 }
 
+// A folder that belongs to the user, whose name it shows.
+void BuildUserFolder(paf::PhXmItem& item, const Row& row, const paf::View& view) {
+    BuildFolder(item, row, view);
+    const auto* const users = xuser::Users::Current();
+    const xuser::User* const user = users ? users->Find(0) : nullptr;
+    if (!user) return;
+    if (const auto name = paf::Utf16(user->name)) item.SetText(Text::Description, *name);
+}
+
 // 0x198AD0. Its icon replaces the one the file names.
 void BuildTrophy(paf::PhXmItem& item, const Row& row, const paf::View& view) {
     Row described = row;
@@ -135,12 +105,29 @@ void BuildTrophy(paf::PhXmItem& item, const Row& row, const paf::View& view) {
     custom_render::SetItemIcon(item, 0x28);
 }
 
-// 0x8E164, for the row that creates a user.
-void BuildUser(paf::PhXmItem& item, const Row&, const paf::View& view) {
+// 0x8E164. The row without an id creates a user.
+void BuildUser(paf::PhXmItem& item, const Row& row, const paf::View& view) {
+    const paf::LayoutTable& table = paf::LayoutTable::Current();
     // Rows are narrower while nobody is logged in (item class 0xC).
-    item.SetTitleWidth(paf::LayoutTable::Current().Grid(0x3A));
-    BuildGlass(item, "msg_new_user_create", 0x2A, view);
-    item.FadeInIcon(kIconFadeMs, paf::FrameClock::Current());
+    const auto* const users = xuser::Users::Current();
+    if (!users || users->logged_in() == 0) item.SetTitleWidth(table.Grid(0x3A));
+    if (row.attribute("id").empty()) {
+        BuildGlass(item, "msg_new_user_create", 0x2A, view);
+        item.FadeInIcon(kIconFadeMs, paf::FrameClock::Current());
+        return;
+    }
+    if (const auto name = paf::Utf16(row.attribute("name"))) item.SetText(Text::Title, *name);
+    item.SetTextX(table.Grid(0x12E));
+    item.SetIconSize({table.Grid(0x12C), table.Grid(0x12D), 0.0f});
+    if (const auto shadow = MakeTexture("user_tex_load_shadow", view)) item.SetShadow(*shadow);
+    // Until there is an avatar.
+    const std::string avatar(row.attribute("avatar"));
+    const bool has_avatar = !avatar.empty() && MakeTexture(avatar, view);
+    SetTexture(item, has_avatar ? avatar : "user_tex_load", view, has_avatar);
+    if (row.attribute("logged_in").empty()) return;
+    if (const auto badge = MakeTexture("tex_indi_Me", view)) {
+        item.SetBadge(*badge, {table.Grid(0x160), table.Grid(0x142), 0.0f});
+    }
 }
 
 // 0x175FC8 and 0x175B74.
@@ -158,15 +145,31 @@ void BuildPlus(paf::PhXmItem& item, const Row&, const paf::View& view) {
     SetIconUnits(item, 160.0f, 160.0f);
 }
 
-// 0x186A98, for the two kinds an offline console shows.
+// 0x186A98, for the kinds that this console can show.
 void BuildSignUp(paf::PhXmItem& item, const Row& row, const paf::View& view) {
     const auto kind = row.attribute("info");
     if (kind == "commerce_new") {
         BuildStore(item, view);
     } else if (kind == "regcam_reg") {
-        SetTitle(item, "msg_signup", view);
-        SetTexture(item, "tex_Sign_Up", view, true);
+        const auto account = row.attribute("account");
         SetSizes(item);
+        if (account == "signed_in") {
+            SetTitle(item, "msg_account_manage", view);
+            custom_render::SetItemIcon(item, 0x30);
+            item.FadeInIcon(kIconFadeMs, paf::FrameClock::Current());
+            if (const auto text = view.GetString("msg_can_change_psn_account_psstore_setteing")) {
+                item.SetText(Text::Description, *text);
+            }
+            return;
+        }
+        SetTitle(item, account == "signing_in" ? "msg_sigining_in2"
+                       : account.empty()       ? "msg_signup"
+                                               : "msg_signin", view);
+        SetTexture(item, account == "signing_in" ? "tex_Signing_In"
+                         : account.empty()       ? "tex_Sign_Up"
+                                                 : "tex_Sign_In", view, true);
+    } else if (kind == "me") {
+        BuildMe(item, row, view);
     } else {
         paf::Log("explore_plugin: sign-up row {} is not implemented", kind);
     }
@@ -188,16 +191,18 @@ using Build = void (*)(paf::PhXmItem&, const Row&, const paf::View&);
 
 const std::map<std::string_view, Build> kBuilders = {
     {"x-user/user", BuildUser},
+    {"x-xcb/message", BuildMessage},
+    {"x-xcb/person", BuildFriend},
     {"x-xmb/folder-pixmap", BuildFolder},
     {"x-xmb/module-action", BuildDescribed},
     {"x-xmb/xmlhakoniwa", BuildPhotoGallery},
     {"x-xmb/xmlmcutility", BuildFolder},
+    {"x-xmb/xmlmessagelist", BuildDescribed},
     {"x-xmb/xmlnpsignup", BuildSignUp},
     {"x-xmb/xmlplus", BuildPlus},
-    // These three add the user's name as a description, once there are users.
-    {"x-xmb/xmlpsp2appdata", BuildFolder},    // 0x18DB50
-    {"x-xmb/xmlsavedata-ps3", BuildFolder},   // 0x193D04
-    {"x-xmb/xmlsavedata-psp", BuildFolder},   // 0x194E80
+    {"x-xmb/xmlpsp2appdata", BuildUserFolder},   // 0x18DB50
+    {"x-xmb/xmlsavedata-ps3", BuildUserFolder},  // 0x193D04
+    {"x-xmb/xmlsavedata-psp", BuildUserFolder},  // 0x194E80
     {"x-xmb/xmltrophy", BuildTrophy},
     {"x-xmb/xmlwebbrowser", BuildDescribed},
     {"x-xmb/xmlwelcome", BuildWelcome},
@@ -217,6 +222,46 @@ constexpr struct {
 };
 
 }  // namespace
+
+// Textures are never freed, so each is only made once.
+std::optional<gfx::TextureId> MakeTexture(const std::string& name, const paf::View& view) {
+    static std::map<std::string, std::optional<gfx::TextureId>> made;
+    const auto [entry, is_new] = made.try_emplace(name);
+    if (!is_new) return entry->second;
+    const auto image = [&]() -> std::expected<gfx::Image, std::string> {
+        if (!name.starts_with('/')) return view.GetTexture(name);
+        const auto file = platform::PathResolver::Current()->Read(name);
+        if (!file) return std::unexpected(file.error());
+        return paf::ReadPng(*file);
+    }();
+    if (image) {
+        entry->second = paf::CreateTexture(*image);
+    } else {
+        paf::Log("explore_plugin: {}: {}", name, image.error());
+    }
+    return entry->second;
+}
+
+void SetTexture(paf::PhXmItem& item, const std::string& name, const paf::View& view, bool fade) {
+    const auto texture = MakeTexture(name, view);
+    if (!texture) return;
+    item.SetIcon(*texture);
+    if (fade) item.FadeInIcon(kIconFadeMs, paf::FrameClock::Current());
+}
+
+void SetTitle(paf::PhXmItem& item, const std::string& name, const paf::View& view) {
+    if (const auto text = view.GetString(name)) {
+        item.SetText(Text::Title, *text);
+    } else {
+        paf::Log("explore_plugin: {}", text.error());
+    }
+}
+
+void SetSizes(paf::PhXmItem& item) {
+    const paf::LayoutTable& table = paf::LayoutTable::Current();
+    item.SetIconSize({table.Grid(0x10F), table.Grid(0x115), 0.0f});
+    item.SetTextX(table.Grid(0x12E));
+}
 
 int IconNumber(std::string_view notation) {
     for (const auto& icon : kIcons) {

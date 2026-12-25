@@ -18,6 +18,8 @@ struct Interface {
     void (*menu_step)(Particles::Direction direction);
     // Event 0, sub-events 2 and 3: fades the background in or out.
     void (*fade_background)(float ms, bool show);
+    // Event 0, sub-event 6: the colour the user chose, 0 for the clock's or 1 to 12.
+    void (*set_colour)(int colour);
     // Event 1, sub-event 0: plays the boot sequence. The view sends message 0 to
     // its listener when it is time to show the XMB. False if it cannot play.
     bool (*start_cold_boot)();
@@ -36,6 +38,13 @@ inline void MenuStep(Particles::Direction direction) {
     const auto* render =
         view ? static_cast<const Interface*>(view->GetInterface(kInterface)) : nullptr;
     if (render) render->menu_step(direction);
+}
+
+inline void SetColour(int colour) {
+    const paf::View* const view = paf::View::Find("custom_render_plugin");
+    const auto* render =
+        view ? static_cast<const Interface*>(view->GetInterface(kInterface)) : nullptr;
+    if (render) render->set_colour(colour);
 }
 
 inline void FadeBackground(float ms, bool show) {

@@ -74,6 +74,14 @@ void DrawSubtracted(DrawContext& context, gfx::TextureId texture, const Vec3& ce
     Draw(context, context.subtract, texture, centre, size, {amount, amount, amount, 0.0f}, region);
 }
 
+void DrawSoftened(DrawContext& context, gfx::TextureId texture, const Vec3& centre,
+                  const Vec3& size, const std::array<float, 4>& colour) {
+    const float amount = colour[3] * context.alpha;
+    Draw(context, context.soften, texture, centre, size,
+         {colour[0] * amount, colour[1] * amount, colour[2] * amount, 0.0f},
+         {0.0f, 0.0f, 1.0f, 1.0f});
+}
+
 void SetTextureFactory(const TextureFactory& factory) { g_textures = factory; }
 
 std::optional<gfx::TextureId> CreateTexture(const gfx::Image& image) {

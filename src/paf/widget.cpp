@@ -52,10 +52,10 @@ void AnimatedPosition::Set(const Vec3& value) {
 }
 
 void AnimatedPosition::MoveTo(const Vec3& target, float duration_ms, const FrameClock& clock,
-                              Curve curve) {
+                              Curve curve, float delay_ms) {
     from_ = value_;
     target_ = target;
-    timer_.emplace(clock, duration_ms, 0.0f, curve);
+    timer_.emplace(clock, duration_ms, delay_ms, curve);
 }
 
 void AnimatedPosition::Update(const FrameClock& clock) {
@@ -97,6 +97,10 @@ PhWidget::~PhWidget() {
 }
 
 PhWidget* PhWidget::Focused() { return g_focused; }
+
+void PhWidget::ClearFocus() {
+    if (PhWidget* const before = std::exchange(g_focused, nullptr)) before->OnFocusOut();
+}
 
 void PhWidget::SetFocus() {
     if (g_focused == this) return;
@@ -188,7 +192,9 @@ void PhPlane::DrawAt(DrawContext& context, const Vec3& at) const {
         const std::array colour{colour_[0], colour_[1], colour_[2], opacity};
         const float height = 1.0f / static_cast<float>(frames_);
         const std::array region{0.0f, static_cast<float>(frame()) * height, 1.0f, height};
-        if (subtract_) {
+        if (blend_ == Blend::Soften) {
+            DrawSoftened(context, *texture_, where, size(), colour);
+        } else if (blend_ == Blend::Subtract) {
             DrawSubtracted(context, *texture_, where, size(), colour_[0] * opacity, region);
         } else if (parts_.x || parts_.y) {
             DrawParts(context, *texture_, texture_size_, parts_, where, size(), colour);

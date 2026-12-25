@@ -2,6 +2,8 @@
 
 #include "custom_render_plugin/icon_settings.h"
 
+#include <algorithm>
+
 namespace custom_render {
 namespace {
 
@@ -21,11 +23,12 @@ float Mix(float a, float b, float t) { return a * (1.0f - t) + b * t; }
 
 }  // namespace
 
-std::array<float, 4> SystemColourAt(const std::tm& now) {
-    const MonthPosition month = MonthAt(now.tm_mon + 1, now.tm_mday);
-    const float into_hour = static_cast<float>(now.tm_min * 60 + now.tm_sec) / 3600.0f;
-    const float night =
-        Mix(kNightShare[now.tm_hour], kNightShare[(now.tm_hour + 1) % 24], into_hour);
+std::array<float, 4> SystemColourAt(float day_fraction, int month_number, int day_number) {
+    const MonthPosition month = MonthAt(month_number, day_number);
+    const float hours = day_fraction * 24.0f;
+    const int hour = std::clamp(static_cast<int>(hours), 0, 23);
+    const float night = Mix(kNightShare[hour], kNightShare[(hour + 1) % 24],
+                            hours - static_cast<float>(hour));
     std::array<float, 4> colour{0.0f, 0.0f, 0.0f, 1.0f};
     for (std::size_t i = 0; i < 3; ++i) {
         const float day =

@@ -29,6 +29,9 @@ constexpr float kUnfocusedTextAlpha = 0.45f;
 
 constexpr float kMinTextAlpha = 0.03f;  // 0x68E6FC
 
+// Of an icon's shadow. The offset does not grow with the icon. 0x3F6A80.
+constexpr float kShadowX = 3.0f, kShadowY = -3.0f, kShadowGrey = 0.9f;
+
 // The rectangle of the glow: 0x3943A4 and 0x3953D4.
 constexpr float kGlowMargin = 47.0f;  // wider and taller than the text's image
 constexpr float kGlowInset = 1.5f;    // cut from each side of the texture
@@ -50,18 +53,17 @@ float ToByteAndBack(float value) {
 
 // Rows are made again each time they scroll into view, but textures are never
 // freed, so each text is only drawn once.
-const std::vector<PhXmItem::Line>& DrawRowText(PhXmItem::Text which, std::u16string_view text,
-                                            float size, float width) {
-    static std::map<std::tuple<int, float, float, std::u16string>, std::vector<PhXmItem::Line>>
+const std::vector<PhXmItem::Line>& DrawText(std::u16string_view text, const TextStyle& style,
+                                            bool with_glow) {
+    static std::map<std::tuple<float, int, float, float, bool, std::u16string>,
+                    std::vector<PhXmItem::Line>>
         drawn;
-    const int i = static_cast<int>(which);
-    const auto [entry, is_new] = drawn.try_emplace({i, size, width, std::u16string(text)});
+    const auto [entry, is_new] =
+        drawn.try_emplace({style.size, style.anchor, style.wrap_width, style.line_spacing,
+                           with_glow, std::u16string(text)});
     PhFont* const font = PhFont::Current();
     if (!is_new || !font) return entry->second;
-    const auto images = font->DrawLines(text, {.size = size,
-                                               .anchor = kAnchor[i],
-                                               .wrap_width = width,
-                                               .line_spacing = kLineSpacing[i]});
+    const auto images = font->DrawLines(text, style);
     if (!images) {
         Log("list row: {}", images.error());
         return entry->second;
@@ -72,9 +74,8 @@ const std::vector<PhXmItem::Line>& DrawRowText(PhXmItem::Text which, std::u16str
         entry->second.push_back({*texture, line.centre,
                                  {static_cast<float>(line.image.width),
                                   static_cast<float>(line.image.height), 0.0f},
-                                 which == PhXmItem::Text::Title
-                                     ? CreateTexture(MakeTextGlow(line.image))
-                                     : std::nullopt});
+                                 with_glow ? CreateTexture(MakeTextGlow(line.image))
+                                           : std::nullopt});
     }
     return entry->second;
 }
@@ -95,7 +96,12 @@ PhXmItem::PhXmItem(const LayoutTable& table, int type)
 
 void PhXmItem::SetText(Text which, std::u16string_view text) {
     const int i = static_cast<int>(which);
-    lines_[i] = DrawRowText(which, text, text_size_[i], text_width_[i]);
+    lines_[i] = DrawText(text,
+                         {.size = text_size_[i],
+                          .anchor = kAnchor[i],
+                          .wrap_width = text_width_[i],
+                          .line_spacing = kLineSpacing[i]},
+                         which == Text::Title);
 }
 
 float PhXmItem::TextWidth(Text which) const {
@@ -145,6 +151,30 @@ void PhXmItem::FadeInIcon(float duration_ms, const FrameClock& clock) {
     icon_timer_.emplace(clock, duration_ms * 2.0f, 0.0f, Curve::Linear);
 }
 
+void PhXmItem::SetExtra(const std::string& name, const Extra& extra, float fade_ms, float delay_ms,
+                        const FrameClock& clock) {
+    const auto [entry, is_new] = extras_.try_emplace(name);
+    ExtraState& state = entry->second;
+    state.extra = extra;
+    state.lines.clear();
+    if (!extra.text.empty()) {
+        const TextStyle style{.size = extra.text_size, .anchor = extra.anchor,
+                              .wrap_width = extra.wrap_width};
+        state.lines = DrawText(extra.text, style, false);
+    }
+    if (!is_new) return;
+    state.fade_ms = fade_ms;
+    state.wait_ms = delay_ms;
+    if (delay_ms <= 0.0f) state.alpha.MoveTo(1.0f, fade_ms, clock, Curve::Linear);
+}
+
+void PhXmItem::FadeExtra(const std::string& name, float alpha, float ms, const FrameClock& clock) {
+    const auto found = extras_.find(name);
+    if (found == extras_.end()) return;
+    found->second.wait_ms = 0.0f;
+    found->second.alpha.MoveTo(alpha, ms, clock, Curve::Linear);
+}
+
 void PhXmItem::BlinkStart(const FrameClock& clock) {
     glow_ = 0.0f;
     glow_timer_.emplace(clock, kGlowMs, 0.0f, Curve::Linear, Repeat::PingPong);
@@ -157,6 +187,15 @@ void PhXmItem::BlinkEnd() {
 
 void PhXmItem::Update(const FrameClock& clock) {
     position.Update(clock);
+    for (auto& [name, state] : extras_) {
+        if (state.wait_ms > 0.0f) {
+            state.wait_ms -= clock.GetFrameTime() * 1000.0f;
+            if (state.wait_ms <= 0.0f) {
+                state.alpha.MoveTo(1.0f, state.fade_ms, clock, Curve::Linear);
+            }
+        }
+        state.alpha.Update(clock);
+    }
     if (timer_) {
         const float t = timer_->Step(clock);
         const State to = Target();
@@ -185,11 +224,20 @@ void PhXmItem::Draw(DrawContext& context, const Vec3& at, float alpha,
     // Stored as a byte when set (0x36EE64) and again when drawn (0x36DF30).
     const float icon_alpha = ToByteAndBack(ToByteAndBack(icon_alpha_) * alpha);
     if (icon_alpha > 0.0f) {
+        if (shadow_) {
+            DrawSubtracted(context, *shadow_, {at.x + kShadowX, at.y + kShadowY, at.z},
+                           IconSize(), kShadowGrey * icon_alpha, {0.0f, 0.0f, 1.0f, 1.0f});
+        }
         if (custom_) {
             custom_->Draw(context, at, IconSize(), icon_alpha);
         } else if (texture_) {
             DrawSprite(context, *texture_, at, IconSize(), {1.0f, 1.0f, 1.0f, icon_alpha});
         }
+    }
+    if (const float shown = ToByteAndBack(alpha); badge_ && shown > 0.0f) {
+        const Vec3& size = badge_->second;
+        DrawSprite(context, badge_->first, at,
+                   {size.x * now_.scale, size.y * now_.scale, 0.0f}, {1.0f, 1.0f, 1.0f, shown});
     }
     for (std::size_t i = 0; i < lines_.size(); ++i) {
         const float text_alpha = ToByteAndBack(ToByteAndBack(now_.text[i]) * alpha * texts[i]);
@@ -206,6 +254,43 @@ void PhXmItem::Draw(DrawContext& context, const Vec3& at, float alpha,
             }
             DrawSprite(context, line.texture, centre, line.size, {1.0f, 1.0f, 1.0f, text_alpha});
         }
+    }
+    const auto description = static_cast<std::size_t>(Text::Description);
+    for (const auto& [name, state] : extras_) {
+        DrawExtra(context, state, at, alpha, now_.text[description] * texts[description]);
+    }
+}
+
+void PhXmItem::DrawExtra(DrawContext& context, const ExtraState& state, const Vec3& at,
+                         float alpha, float description) const {
+    const Extra& extra = state.extra;
+    alpha *= state.alpha.value() * extra.colour[3];
+    float scale = 1.0f;
+    Vec3 from = at;
+    if (extra.to == Extra::To::Icon) {
+        alpha *= icon_alpha_;
+        scale = now_.scale;
+    } else if (extra.to == Extra::To::Description) {
+        alpha *= description;
+        from.x += text_x_[1];
+        from.y += text_y_[1];
+    }
+    from.x += extra.offset.x * scale;
+    from.y += extra.offset.y * scale;
+    if (alpha < kMinAlpha) return;
+    const std::array<float, 4> colour{extra.colour[0], extra.colour[1], extra.colour[2], alpha};
+    if (extra.texture) {
+        const Vec3 size{extra.size.x * scale, extra.size.y * scale, 0.0f};
+        if (extra.parts) {
+            DrawParts(context, *extra.texture, *extra.parts, {.x = true}, from, size, colour);
+        } else {
+            DrawSprite(context, *extra.texture, from, size, colour);
+        }
+    }
+    for (const Line& line : state.lines) {
+        DrawSprite(context, line.texture,
+                   {from.x + line.centre.x * scale, from.y + line.centre.y * scale, from.z},
+                   {line.size.x * scale, line.size.y * scale, 0.0f}, colour);
     }
 }
 
@@ -349,6 +434,11 @@ void PhXmList::OnKeycode(const KeyEvent& event, const FrameClock& clock) {
         if (event.pressed && event.code == Keycode::Decide && count_ > 0) {
             if (!event.repeat && on_push_sound) on_push_sound();
             if (on_push) on_push(event.repeat);
+        }
+        if (event.pressed && !event.repeat) {
+            // Either may end the list.
+            if (event.code == Keycode::ContextMenu && on_menu) return on_menu();
+            if (event.code == Keycode::Cancel && on_cancel) return on_cancel();
         }
         return;
     }

@@ -39,7 +39,7 @@ using Vec4 = std::array<float, 4>;
 constexpr float kShaderFade = 2.0f;  // 0x21A4C
 
 // The one thing the scene needs that is not in dev_flash's resources: a table
-// inside custom_render_plugin.sprx, which tools/extract_wave_start.py copies out.
+// inside custom_render_plugin.sprx, which vsh copies out at startup.
 std::optional<Wave::Start> ReadWaveStart() {
     const platform::PathResolver* const paths = platform::PathResolver::Current();
     const auto module =
@@ -48,9 +48,7 @@ std::optional<Wave::Start> ReadWaveStart() {
     const auto path = module->parent_path() / "custom_render_plugin.wave";
     std::ifstream file(path, std::ios::binary);
     if (!file) {
-        paf::Log("custom_render_plugin: no wave: {} is missing. "
-                 "tools/extract_wave_start.py makes it from the decrypted plugin.",
-                 path.string());
+        paf::Log("custom_render_plugin: no wave: {} is missing", path.string());
         return std::nullopt;
     }
     const Bytes data{std::istreambuf_iterator<char>(file), {}};

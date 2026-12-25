@@ -51,13 +51,18 @@ In CMake, `vsh` sets `ENABLE_EXPORTS` and each plugin is a `MODULE` library link
 | `src/xmb_plugin` | `xmb_plugin.sprx`: the category bar |
 | `src/explore_plugin` | `explore_plugin.sprx`: the rows of every category but Settings |
 | `src/category_setting_plugin` | `category_setting_plugin.sprx`: the rows of Settings |
-| `src/sysconf_plugin` | `sysconf_plugin.sprx`: the submenus of Settings, of which only Sound Settings opens |
+| `src/sysconf_plugin` | `sysconf_plugin.sprx`: the submenus of Settings, of which Theme Settings and Sound Settings open |
 | `src/xmw` | The registry file, `xRegistry.sys` |
 | `src/xsetting` | The settings kept in it, with their defaults |
 | `src/xmbml` | Reader for the XML files that describe categories |
 | `src/vsh` | Startup sequence, frame loop and the side panel for options |
 | `src/gfx` | Vulkan |
 | `src/platform` | Window, input, audio output, shared libraries and firmware paths |
+| `src/pup` | Unpacking an update file |
+| `src/xuser` | Users and their folders |
+| `src/np` | PSN service: offline, or made-up sample data |
+| `src/user_plugin` | `user_plugin.sprx` |
+| `src/npsignin_plugin` | `npsignin_plugin.sprx` |
 | `tests` | Tests, including a real plugin loaded through the normal path |
 
 A new plugin is one `openvsh_add_sprx(name sources...)` call in CMake. It is built to `dev_flash/vsh/module` beside `vsh.exe`.

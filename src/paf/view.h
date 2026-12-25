@@ -21,10 +21,13 @@ namespace paf {
 class JobQueue;
 class View;
 struct SoundClip;
+class PhControl;
 
 // What the shell plays without being asked to, by the place of its name in the
 // firmware's views.
 enum class DefaultSound {
+    ControlPush,   // 0xE4: a button or an edit box
+    ControlMove,   // 0xEC: from one to another
     CategoryMove,  // 0xF8: left or right in the XMB
     ListPush,      // 0xFC: choosing a row of a list
     MenuPush,      // 0x118: the same in a menu
@@ -90,6 +93,13 @@ public:
     // Decodes an image from the resource.
     std::expected<gfx::Image, std::string> GetTexture(std::string_view name) const;
 
+    struct LoadedTexture {
+        gfx::TextureId id;
+        Vec3 size;
+    };
+    // The renderer's copy of a texture in the resource, kept with the view. Main thread.
+    std::optional<LoadedTexture> Texture(std::string_view name);
+
     // A string in the system language.
     std::expected<std::u16string, std::string> GetString(std::string_view name) const;
     // The string that a node of the resource refers to. See Rco::TextOf.
@@ -113,6 +123,12 @@ public:
     // The first widget of an open page, or null. 0x36474C.
     PhWidget* PageRoot(std::string_view name) const;
     void PageClose(std::string_view name);
+    // Puts a widget that is not in the resource on an open page, above the others.
+    // Null, with the widget gone, if the page is not open. 0x3CEC3833 of paf makes
+    // empty pages for this.
+    PhWidget* PageAdd(std::string_view name, std::unique_ptr<PhWidget> widget);
+    // Whether a widget is still on a page of any view. It may have been deleted.
+    static bool IsAlive(const PhWidget* widget);
     // A widget on any open page, or null.
     PhWidget* FindWidget(std::string_view name) const;
 
@@ -152,18 +168,15 @@ private:
     // Makes a widget with those below it. Null, logged, if it is of a type we lack.
     std::unique_ptr<PhWidget> Build(const Rco::Node& node, std::vector<Init>& inits);
     void Raise(const std::string& event, const EventArgs& args = {});
+    // Connects a button or an edit box to its events, which start at `events`.
+    void Connect(PhControl& control, const Rco::Node& node, std::size_t events);
+    void MoveFocus(const PhControl& from, Keycode direction);
     struct Playing {
         const Rco::Node* animation;
         std::size_t step;
         float wait_ms;
     };
     void Advance(float ms);
-    struct LoadedTexture {
-        gfx::TextureId id;
-        Vec3 size;
-    };
-    // The renderer's copy of a texture in the resource, kept with the view.
-    std::optional<LoadedTexture> TextureFor(const Rco::Node& node);
     std::map<std::string, std::optional<LoadedTexture>, std::less<>> textures_;
     int priority_ = 0;
     std::vector<Playing> playing_;

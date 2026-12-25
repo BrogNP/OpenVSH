@@ -30,8 +30,8 @@ public:
     static const PathResolver* Current();
     static void SetCurrent(const PathResolver* resolver);
 
-    // A file under /dev_flash2, where the console keeps its settings. This is a
-    // folder of our own beside the libraries, not the user's firmware.
+    // A file under /dev_flash2, where the console keeps its settings, or /dev_hdd0.
+    // These are folders of our own beside the libraries, not the user's firmware.
     std::optional<std::filesystem::path> Writable(std::string_view path) const;
 
     // The native library that stands in for a firmware .sprx.

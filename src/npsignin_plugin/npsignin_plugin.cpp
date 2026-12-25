@@ -117,10 +117,12 @@ void OnInitSignIn(paf::View*, const paf::EventArgs&) {
     paf::PhEditBox* const password = PasswordBox();
     if (id) {
         id->SetLimit(kMaxId);
+        id->SetTitle(String("msg_id_email"));
         id->SetText(paf::Utf16(g_entered.id).value_or(u""));
     }
     if (password) {
         password->SetLimit(kMaxPassword);
+        password->SetTitle(String("msg_pw"));
         password->SetHidden(true);
         password->SetText(paf::Utf16(g_entered.password).value_or(u""));
     }

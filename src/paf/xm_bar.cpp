@@ -175,13 +175,19 @@ void PhXmBar::SetDepth(int depth, float duration_ms, const FrameClock& clock) {
     shift_.MoveTo({target_x_, 0.0f, target_z_}, duration_ms, clock);
     top_label_alpha_.MoveTo(shown, duration_ms, clock);
     lists_[current_].items->SetLabelAlpha(shown, duration_ms, clock);
+    SetTopAlpha(1.0f, shown, duration_ms, clock);
     for (int i = 0; i < count(); ++i) {
-        const bool selected = i == current_;
-        lists_[i].top_alpha.MoveTo(selected ? 1.0f : shown, duration_ms, clock);
-        if (selected) continue;
+        if (i == current_) continue;
         lists_[i].position.MoveTo(
             {ListX(i) + spacing_ * 1.1f * d, depth_y_ * d, depth_x_ * 0.6f * d}, duration_ms,
             clock);
+    }
+}
+
+void PhXmBar::SetTopAlpha(float selected, float others, float duration_ms,
+                          const FrameClock& clock) {
+    for (int i = 0; i < count(); ++i) {
+        lists_[i].top_alpha.MoveTo(i == current_ ? selected : others, duration_ms, clock);
     }
 }
 

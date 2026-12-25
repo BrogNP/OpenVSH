@@ -78,6 +78,9 @@ public:
     // its icon, and its name and row texts fade. 0 goes back. xmb_plugin 0x2838.
     void SetDepth(int depth, float duration_ms, const FrameClock& clock);
 
+    // The opacity of the icon and name of the selected category, and of the others.
+    void SetTopAlpha(float selected, float others, float duration_ms, const FrameClock& clock);
+
     int count() const { return static_cast<int>(lists_.size()); }
     int current() const { return current_; }
     const std::string& list_name(int index) const { return lists_[index].name; }

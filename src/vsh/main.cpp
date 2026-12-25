@@ -19,6 +19,7 @@
 #include "platform/setup.h"
 #include "platform/window.h"
 #include "vsh/firmware.h"
+#include "vsh/keyboard.h"
 #include "vsh/option_menu.h"
 #include "vsh/startup.h"
 #include "xsetting/settings.h"
@@ -58,7 +59,8 @@ constexpr const char* kUsage =
     "           [--keys <keys>] [--time <YYYY-MM-DDThh:mm>] [--skip-boot]\n"
     "           [--record-sound <file>] [--sample-friends]\n"
     "--show-layout draws a box where each category icon belongs.\n"
-    "--keys presses L, R, U, D, X (cross) and O (circle) in turn once the rows have\n"
+    "--keys presses L, R, U, D, X (cross), O (circle), T (triangle), S (square), [ (L1),\n"
+    "] (R1), { (L2), } (R2), + (start) and - (select) in turn once the rows have\n"
     "loaded, for screenshots; a dot waits as long as a key.\n"
     "--time sets the clock, which decides the colours of the background.\n"
     "--skip-boot goes straight to the XMB.\n"
@@ -101,7 +103,7 @@ Options ParseOptions(int argc, char** argv, const std::filesystem::path& program
         } else if (name == "--record-sound") {
             options.sound_file = value;
         } else if (name == "--keys") {
-            if (value.find_first_not_of("LRUDXO.") != value.npos) throw std::runtime_error(kUsage);
+            if (value.find_first_not_of("LRUDXOTS[]{}+-.") != value.npos) throw std::runtime_error(kUsage);
             options.keys = value;
         } else if (name == "--time") {
             std::istringstream text{std::string(value)};
@@ -156,6 +158,14 @@ std::uint32_t ScriptedButtons(std::string_view keys, float ms) {
         case 'D': return paf::pad::Down;
         case 'X': return paf::pad::Cross;
         case 'O': return paf::pad::Circle;
+        case 'T': return paf::pad::Triangle;
+        case 'S': return paf::pad::Square;
+        case '[': return paf::pad::L1;
+        case ']': return paf::pad::R1;
+        case '{': return paf::pad::L2;
+        case '}': return paf::pad::R2;
+        case '+': return paf::pad::Start;
+        case '-': return paf::pad::Select;
         default: return 0;
     }
 }
@@ -241,6 +251,7 @@ int Run(const Options& options, const std::filesystem::path& program_folder) {
     vsh::Startup startup(views, jobs, options.boot_sequence);
     startup.Begin();
 
+    paf::PhEditBox::SetPanelLoader(vsh::LoadKeyboard);
     float shown_ms = 0.0f;  // since the XMB appeared
     auto previous = std::chrono::steady_clock::now();
     for (int frame = 0; window->Pump() && (options.frames == 0 || frame < options.frames);
@@ -258,7 +269,7 @@ int Run(const Options& options, const std::filesystem::path& program_folder) {
             paf::View::DispatchKey(event, clock);
         }
         for (const char16_t character : window->TakeText()) {
-            if (paf::PhEditBox* const box = paf::PhEditBox::Editing()) box->Type(character);
+            if (paf::PhEditBox* const box = paf::PhEditBox::Editing()) box->OnCharacter(character);
         }
         window->SetTextInput(paf::PhEditBox::Editing() != nullptr);
         views.Update(clock);

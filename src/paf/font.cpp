@@ -1,14 +1,17 @@
 #include "paf/font.h"
 
+#include "paf/log.h"
 #include "platform/path_resolver.h"
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include FT_OUTLINE_H
+#include <zlib.h>
 
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <map>
 #include <stdexcept>
 #include <vector>
 
@@ -26,6 +29,8 @@ constexpr const char* kFiles[] = {
     "/dev_flash/data/font/SCE-PS3-NR-R-EXT.TTF",
     "/dev_flash/data/font/SCE-PS3-DH-R-CGB.TTF",
 };
+
+constexpr const char* kPictureFile = "/dev_flash/vsh/resource/imagefont.bin";  // 0x68E410
 
 constexpr FT_UInt kMetricsSize = 64;  // 0x690068
 
@@ -62,6 +67,85 @@ void Check(FT_Error error, const char* what) {
     if (error) throw std::runtime_error(std::format("{} failed ({})", what, error));
 }
 
+// imagefont.bin: 0x01000000 | the number of pictures, where their table is, and the
+// pictures as zlib streams. 0x380AF4 and 0x380950. All numbers are big endian.
+class Pictures {
+public:
+    void Load(std::vector<std::uint8_t> file) {
+        file_ = std::move(file);
+        const std::size_t count = U32(0) & 0xFFFF, table = U32(4);
+        for (std::size_t i = 0; i < count; ++i) {
+            const std::size_t entry = table + i * 16;
+            entries_[static_cast<char16_t>(U16(entry + 8))] = {
+                .at = U32(entry), .packed = U16(entry + 4), .size = U16(entry + 6),
+                .width = U16(entry + 10), .height = U16(entry + 12)};
+        }
+    }
+
+    // Pixels across per pixel of height, or 0 if the character is not a picture. 0x392B48.
+    float Shape(char16_t character) const {
+        const bool range = (character >= 0xF400 && character < 0xF800) ||
+                           (character >= 0xF880 && character < 0xF8C0);
+        const auto found = range ? entries_.find(character) : entries_.end();
+        if (found == entries_.end() || found->second.height == 0) return 0.0f;
+        return static_cast<float>(found->second.width) / static_cast<float>(found->second.height);
+    }
+
+    // Only the first picture of those that move.
+    std::shared_ptr<const gfx::Image> Get(char16_t character) {
+        Entry& entry = entries_.at(character);
+        if (entry.image) return entry.image;
+        constexpr std::size_t kHeader = 6, kFrame = 12, kColours = 256;
+        const auto info = Unpack(entry.at, entry.packed, entry.size);
+        if (info.size() < kHeader) throw std::runtime_error("a picture in imagefont.bin is damaged");
+        const std::size_t colours = kHeader + info[3] * kFrame;
+        if (info[3] == 0 || info.size() < colours + kColours * 4) {
+            throw std::runtime_error("a picture in imagefont.bin is damaged");
+        }
+        const std::size_t at = std::size_t{info[6]} << 24 | info[7] << 16 | info[8] << 8 | info[9];
+        const auto indices = Unpack(at, std::size_t{info[10]} << 8 | info[11],
+                                    std::size_t{entry.width} * entry.height);
+        auto image = std::make_shared<gfx::Image>();
+        image->width = entry.width;
+        image->height = entry.height;
+        image->pixels.reserve(indices.size() * 4);
+        for (const std::uint8_t index : indices) {
+            const std::uint8_t* const rgba = &info[colours + index * 4];
+            image->pixels.insert(image->pixels.end(), {rgba[2], rgba[1], rgba[0], rgba[3]});
+        }
+        return entry.image = std::move(image);
+    }
+
+private:
+    struct Entry {
+        std::size_t at, packed, size;
+        std::uint32_t width, height;
+        std::shared_ptr<const gfx::Image> image{};
+    };
+
+    std::uint32_t U16(std::size_t at) const {
+        if (at + 2 > file_.size()) throw std::runtime_error("imagefont.bin is too short");
+        return static_cast<std::uint32_t>(file_[at] << 8 | file_[at + 1]);
+    }
+    std::uint32_t U32(std::size_t at) const { return U16(at) << 16 | U16(at + 2); }
+
+    std::vector<std::uint8_t> Unpack(std::size_t at, std::size_t packed, std::size_t size) const {
+        if (at > file_.size() || packed > file_.size() - at) {
+            throw std::runtime_error("imagefont.bin is too short");
+        }
+        std::vector<std::uint8_t> data(size);
+        uLongf length = static_cast<uLongf>(size);
+        if (uncompress(data.data(), &length, file_.data() + at, static_cast<uLong>(packed)) != Z_OK ||
+            length != size) {
+            throw std::runtime_error("a picture in imagefont.bin is damaged");
+        }
+        return data;
+    }
+
+    std::vector<std::uint8_t> file_;
+    std::map<char16_t, Entry> entries_;
+};
+
 }  // namespace
 
 struct PhFont::Impl {
@@ -71,6 +155,11 @@ struct PhFont::Impl {
     };
     FT_Library library = nullptr;
     std::vector<Face> faces;
+    Pictures pictures;
+    float size = 0.0f;  // of the text at the moment
+
+    // A picture is as tall as the text size. 0x393010 and 0x393E9C.
+    float PictureWidth(char16_t character) const { return pictures.Shape(character) * size; }
 
     ~Impl() {
         for (const Face& face : faces) FT_Done_Face(face.face);
@@ -91,6 +180,9 @@ struct PhFont::Impl {
     }
 
     Extent Measure(char16_t character) const {
+        if (const float width = PictureWidth(character); width > 0.0f) {
+            return {static_cast<int>(width * 64.0f), static_cast<int>(width * 64.0f)};
+        }
         const FT_GlyphSlot glyph = Load(character);
         if (!glyph) return {};
         return {static_cast<int>(glyph->advance.x), CeilTo64(glyph->metrics.width) * 64};
@@ -124,6 +216,11 @@ std::expected<std::unique_ptr<PhFont>, std::string> PhFont::Open(
         top = std::max(top, FT_MulFix(face->bbox.yMax, scale));
         bottom = std::max(bottom, -FT_MulFix(face->bbox.yMin, scale));
     }
+    if (auto file = resolver.Read(kPictureFile)) {
+        impl->pictures.Load(std::move(*file));
+    } else {
+        Log("font: {}", file.error());
+    }
     std::unique_ptr<PhFont> font(new PhFont(std::move(impl)));
     // The firmware's table holds these at 64 pixels and multiplies by the size
     // to get 1/64 pixels (0x4054B0).
@@ -136,6 +233,7 @@ std::expected<std::unique_ptr<PhFont>, std::string> PhFont::Open(
 
 void PhFont::SetSize(float size) {
     if (!(size >= 1.0f && size <= 512.0f)) throw std::runtime_error("unreasonable text size");
+    impl_->size = size;
     for (const Impl::Face& face : impl_->faces) {
         Check(FT_Set_Char_Size(face.face, 0, static_cast<FT_F26Dot6>(size * 64.0f), 0, 0),
               "setting the font size");
@@ -179,6 +277,12 @@ TextImage PhFont::DrawAt(std::u16string_view text, float size, std::uint16_t ali
     for (std::size_t i = 3; i < image.pixels.size(); i += 4) image.pixels[i] = 0;
 
     for (std::size_t i = 0; i < text.size(); ++i) {
+        if (const float across = impl_->PictureWidth(text[i]); across > 0.0f) {
+            result.pictures.push_back({impl_->pictures.Get(text[i]),
+                                       {static_cast<float>(pens[i]) / 64.0f + across * 0.5f, 0.0f, 0.0f},
+                                       {across, size, 0.0f}});
+            continue;
+        }
         const FT_GlyphSlot glyph = impl_->Load(text[i]);
         if (!glyph) continue;
         // Glyphs keep their position to 1/64 pixel, both ways (libfontFT 0x869C).
@@ -206,6 +310,11 @@ TextImage PhFont::DrawAt(std::u16string_view text, float size, std::uint16_t ali
                                                : -std::round(static_cast<float>(width) * 0.5f);
     result.centre = {left - 1.0f + static_cast<float>(image.width) / 2,
                      top - static_cast<float>(image.height) / 2, 0.0f};
+    // In the middle of the line's height, 0x394ECC.
+    for (TextPicture& picture : result.pictures) {
+        picture.centre.x += left;
+        picture.centre.y = result.centre.y;
+    }
     return result;
 }
 

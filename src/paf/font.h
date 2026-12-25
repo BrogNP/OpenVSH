@@ -17,10 +17,17 @@ class PathResolver;
 
 namespace paf {
 
+// A character that is a picture in its own colours, such as a button of the controller.
+struct TextPicture {
+    std::shared_ptr<const gfx::Image> image;
+    Vec3 centre, size;  // like the line's
+};
+
 // One line of text: white, with the glyph coverage as alpha.
 struct TextImage {
     gfx::Image image;
     Vec3 centre;  // of the image, relative to the text's position, y up
+    std::vector<TextPicture> pictures{};
 };
 
 // The glow behind a line of text: a blurred copy at half the resolution, with
@@ -45,7 +52,8 @@ struct TextStyle {
 
 // The system font: several TrueType files, searched in order for each
 // character. The firmware rasterises with FreeType, without hinting, and so do
-// we. vsh.elf: PhFont 0x37A0D8, PhSText 0x390850; see docs/research/text.md.
+// we. Buttons and the like are pictures from imagefont.bin.
+// vsh.elf: PhFont 0x37A0D8, PhSText 0x390850; see docs/research/text.md.
 // Main thread only.
 class PAF_API PhFont {
 public:

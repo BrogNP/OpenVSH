@@ -39,7 +39,10 @@ Cancel (`0xC4318`) plays `snd_cancel`, remembers the row in `category_setting_pl
 | `0x00F` | Depth of submenus |
 | `0x030` | An option menu is open |
 | `0x1C0` | Shown (`0x40`), hidden (0), and other fades |
+| `0xE00` | Something else takes the place of the XMB while its bar stays: `0x400` a question about the focused row, `0x200` and `0x800` not used here |
 | `0x1000` | Fades in over 500 ms and out over 380 ms |
+
+Showing and hiding has two speeds. The bar itself fades out over 2000 ms, but the category icons (`SetTopAlpha`) and the rows are gone after 300 ms. With `0x1000` in the mask, for logging in, it all takes 380 ms, and 500 ms to return. `0x400` has no fade of the bar: icons and rows go in 200 ms, except the icon of the focused row, which moves by `grid[0x1EE]`, `grid[0x1EF]` (75, -35) and loses its texts. `xmb_plugin` `0x2838`, and `explore_plugin` `0x6A528` for `0xE00` and `0x6B6A8` for `0x1C0`.
 
 For depths above 1, *d* is the depth plus 0.5. For 1 it is 1. Everything below takes 200 ms (`+0x520`, from `0x17FBC`) on curve 5. Moves go through vtable entry `+0x140`, which slides a widget to a position given with layout ids. Numbers are for 1080 lines.
 

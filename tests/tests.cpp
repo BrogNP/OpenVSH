@@ -11,6 +11,8 @@
 #include "cxml/qrc.h"
 #include "explore_plugin/category.h"
 #include "gfx/renderer.h"
+#include "oskfullkeypanel_plugin/key_map.h"
+#include "paf/controls.h"
 #include "paf/font.h"
 #include "paf/gim.h"
 #include "paf/job.h"
@@ -597,6 +599,12 @@ void TestBar(const paf::Rco& rco, const paf::Rco::Node& node, const paf::LayoutT
     paf::FrameClock clock;
     bar.HideFade(0.0f, clock);
     EXPECT(bar.IconAlpha(0) == 0.0f && bar.LabelAlpha(0) == 0.0f && bar.items(0).alpha() == 0.0f);
+    // The icons can go long before the bar does.
+    bar.ShowFade(0.0f, clock);
+    bar.SetTopAlpha(0.0f, 0.5f, 0.0f, clock);
+    EXPECT(bar.IconAlpha(0) == 0.0f && bar.LabelAlpha(0) == 0.0f && bar.IconAlpha(1) > 0.0f);
+    bar.SetTopAlpha(1.0f, 1.0f, 0.0f, clock);
+    bar.HideFade(0.0f, clock);
     bar.ShowFade(240.0f, clock);
     bar.Update(clock);
     bar.Update(clock);
@@ -1121,6 +1129,19 @@ void TestText(const std::filesystem::path& firmware) {
     EXPECT((*font)->ascent() * 64.0f == 66.875f);
     EXPECT((*font)->line_height() * 64.0f == 86.59375f);
 
+    // Square is 26 by 23 in the file, and L1 is wider.
+    const auto buttons = (*font)->DrawLine(u"\uF882 + \uF888: Delete All", 23.0f);
+    EXPECT(buttons.has_value() && buttons->pictures.size() == 2);
+    if (buttons && buttons->pictures.size() == 2) {
+        const auto& [square, l1] = std::tie(buttons->pictures[0], buttons->pictures[1]);
+        EXPECT(square.image->width == 26 && square.image->height == 23);
+        EXPECT(square.image->pixels.size() == 26 * 23 * 4);
+        EXPECT(square.size.x == 26.0f && square.size.y == 23.0f);
+        EXPECT(l1.image->width == 34);
+        EXPECT(l1.centre.x > square.centre.x + square.size.x);
+        EXPECT(square.centre.y == buttons->centre.y);
+    }
+
     const auto line = (*font)->DrawLine(u"Settings", 21.0f);
     EXPECT(line.has_value());
     if (!line) return;
@@ -1295,6 +1316,150 @@ void TestGim(const paf::Rco& rco) {
     for (std::size_t size = 0; size < 0x90; ++size) {
         EXPECT(!paf::ReadGim(std::span(*file).first(size)));
     }
+}
+
+// Every move from every key as the original code makes them, run in an interpreter.
+struct KeyMoves {
+    int row, column, up, down, left, right;
+};
+constexpr KeyMoves kEnglishMoves[] = {
+    {0, 0, 57, 10, 9, 1}, {0, 1, 58, 11, 0, 2}, {0, 2, 59, 12, 1, 3}, {0, 3, 60, 13, 2, 4},
+    {0, 4, 61, 14, 3, 5}, {0, 5, 62, 15, 4, 6}, {0, 6, 63, 16, 5, 7}, {0, 7, 63, 17, 6, 8},
+    {0, 8, 64, 18, 7, 9}, {0, 9, 64, 19, 8, 0}, {1, 0, 0, 20, 19, 11}, {1, 1, 1, 21, 10, 12},
+    {1, 2, 2, 22, 11, 13}, {1, 3, 3, 23, 12, 14}, {1, 4, 4, 24, 13, 15}, {1, 5, 5, 25, 14, 16},
+    {1, 6, 6, 26, 15, 17}, {1, 7, 7, 27, 16, 18}, {1, 8, 8, 28, 17, 19}, {1, 9, 9, 29, 18, 10},
+    {2, 0, 10, 30, 29, 21}, {2, 1, 11, 31, 20, 22}, {2, 2, 12, 32, 21, 23}, {2, 3, 13, 33, 22, 24},
+    {2, 4, 14, 34, 23, 25}, {2, 5, 15, 35, 24, 26}, {2, 6, 16, 36, 25, 27}, {2, 7, 17, 37, 26, 28},
+    {2, 8, 18, 38, 27, 29}, {2, 9, 19, 39, 28, 20}, {3, 0, 20, 50, 39, 31}, {3, 1, 21, 51, 30, 32},
+    {3, 2, 22, 52, 31, 33}, {3, 3, 23, 53, 32, 34}, {3, 4, 24, 54, 33, 35}, {3, 5, 25, 54, 34, 36},
+    {3, 6, 26, 55, 35, 37}, {3, 7, 27, 55, 36, 38}, {3, 8, 28, 56, 37, 39}, {3, 9, 29, 56, 38, 30},
+    {5, 0, 30, 57, 56, 51}, {5, 1, 31, 58, 50, 52}, {5, 2, 32, 59, 51, 53}, {5, 3, 33, 60, 52, 54},
+    {5, 4, 35, 62, 53, 55}, {5, 5, 35, 62, 53, 55}, {5, 6, 37, 63, 54, 56}, {5, 7, 37, 63, 54, 56},
+    {5, 8, 39, 64, 55, 50}, {5, 9, 39, 64, 55, 50}, {6, 0, 50, 0, 66, 58}, {6, 1, 51, 1, 57, 59},
+    {6, 2, 52, 2, 58, 60}, {6, 3, 53, 3, 59, 61}, {6, 4, 54, 4, 60, 62}, {6, 5, 54, 5, 61, 63},
+    {6, 6, 55, 6, 62, 64}, {6, 7, 55, 7, 62, 64}, {6, 8, 56, 8, 63, 65}, {6, 9, 56, 9, 63, 65},
+    {6, 10, 65, 65, 64, 66}, {6, 11, 66, 66, 65, 57},
+};
+constexpr KeyMoves kNumbersMoves[] = {
+    {0, 7, 63, 17, 9, 8}, {0, 8, 64, 18, 7, 9}, {0, 9, 64, 19, 8, 7}, {1, 7, 7, 27, 19, 18},
+    {1, 8, 8, 28, 17, 19}, {1, 9, 9, 29, 18, 17}, {2, 7, 17, 55, 29, 28}, {2, 8, 18, 38, 27, 29},
+    {2, 9, 19, 56, 28, 27}, {3, 8, 28, 56, 38, 38}, {5, 0, 57, 57, 56, 51}, {5, 1, 58, 58, 50, 52},
+    {5, 2, 59, 59, 51, 53}, {5, 3, 60, 60, 52, 54}, {5, 4, 62, 62, 53, 55}, {5, 5, 62, 62, 53, 55},
+    {5, 6, 27, 63, 54, 56}, {5, 7, 27, 63, 54, 56}, {5, 8, 38, 64, 55, 50}, {5, 9, 38, 64, 55, 50},
+    {6, 0, 50, 50, 66, 58}, {6, 1, 51, 51, 57, 59}, {6, 2, 52, 52, 58, 60}, {6, 3, 53, 53, 59, 61},
+    {6, 4, 54, 54, 60, 62}, {6, 5, 54, 54, 61, 63}, {6, 6, 55, 55, 62, 64}, {6, 7, 55, 7, 62, 64},
+    {6, 8, 56, 8, 63, 65}, {6, 9, 56, 9, 63, 65}, {6, 10, 65, 65, 64, 66}, {6, 11, 66, 66, 65, 57},
+};
+
+void TestKeyMap() {
+    using osk::Layout;
+    using paf::Keycode;
+    EXPECT(osk::Character(Layout::English, false, 24) == u'g');
+    EXPECT(osk::Character(Layout::English, true, 39) == u'/');
+    EXPECT(osk::Character(Layout::Accent, false, 27) == u'\u0153');
+    EXPECT(osk::Character(Layout::Url, false, 39) == u'_');
+    EXPECT(osk::Character(Layout::Numbers, false, 38) == u'0');
+    EXPECT(!osk::IsUsable(Layout::Numbers, 0) && !osk::IsUsable(Layout::English, 40));
+    EXPECT(osk::Symbols(Layout::English).size() == 32 && osk::Symbols(Layout::Accent).size() == 58);
+
+    const auto check = [](Layout layout, std::span<const KeyMoves> moves) {
+        for (const KeyMoves& move : moves) {
+            const std::pair<Keycode, int> wanted[] = {{Keycode::Up, move.up},
+                                                      {Keycode::Down, move.down},
+                                                      {Keycode::Left, move.left},
+                                                      {Keycode::Right, move.right}};
+            for (const auto& [direction, key] : wanted) {
+                osk::KeyFocus focus;
+                focus.Place(move.row, move.column);
+                focus.Move(direction, layout, false);
+                EXPECT(focus.key() == key);
+            }
+        }
+    };
+    check(Layout::English, kEnglishMoves);
+    check(Layout::Numbers, kNumbersMoves);
+
+    // Back from a wide key to the column it was entered from.
+    osk::KeyFocus focus;
+    EXPECT(focus.Move(Keycode::Down, Layout::English, false) && focus.key() == 34);
+    EXPECT(focus.Move(Keycode::Down, Layout::English, false) && focus.key() == osk::kDelete);
+    EXPECT(focus.Move(Keycode::Up, Layout::English, false) && focus.key() == 34);
+    // A held button does not go around.
+    focus.Place(2, 9);
+    EXPECT(!focus.Move(Keycode::Right, Layout::English, true) && focus.key() == 29);
+    EXPECT(focus.Move(Keycode::Right, Layout::English, false) && focus.key() == 20);
+    // Off the keys that the layout does not have.
+    focus.Check(Layout::Numbers);
+    EXPECT(focus.key() == 18);
+}
+
+void TestSymbolPalette() {
+    using paf::Keycode;
+    osk::SymbolFocus few(32);
+    EXPECT(few.rows() == 5 && few.visible() == 5);
+    EXPECT(few.Move(Keycode::Up, false) && few.current() == 28);
+    EXPECT(few.Move(Keycode::Left, false) && few.current() == 31);
+    EXPECT(few.Move(Keycode::Right, false) && few.current() == 28);
+    EXPECT(!few.Move(Keycode::Down, true) && few.Move(Keycode::Down, false) && few.current() == 0);
+    // Column 6 has nothing in the last row.
+    EXPECT(few.Move(Keycode::Left, false) && few.Move(Keycode::Up, false) && few.current() == 27);
+
+    osk::SymbolFocus many(58);
+    EXPECT(many.rows() == 9 && many.visible() == 7);
+    many.Move(Keycode::Left, false);
+    for (int i = 0; i < 8; ++i) many.Move(Keycode::Down, true);
+    // The last row ends before this column, so it stays in the one above.
+    EXPECT(many.first() == 2 && many.current() == 55);
+}
+
+void TestEditBox(const std::filesystem::path& firmware, const paf::LayoutTable& table) {
+    const auto rco = paf::Rco::Parse(ReadFile(firmware / "vsh/resource/user_plugin.rco"));
+    const auto* const node = rco ? rco->Find(paf::Rco::EditBox, "create_title_user_name") : nullptr;
+    EXPECT(node);
+    if (!node) return;
+    paf::PhEditBox box(*node, table);
+    box.SetLimit(5);
+    box.SetText(u"abc");
+    box.BeginEdit();
+    EXPECT(box.caret() == 3 && !box.MoveCaret(1));
+    EXPECT(box.MoveCaret(-1) && box.Insert(u'X') && box.text() == u"abXc" && box.caret() == 3);
+    EXPECT(box.Backspace() && box.text() == u"abc" && box.caret() == 2);
+    box.OnCharacter(u'1');
+    box.OnCharacter(u'2');
+    EXPECT(!box.Insert(u'3') && box.text() == u"ab12c");
+    EXPECT(box.DeleteAll() && !box.DeleteAll() && !box.Backspace() && box.caret() == 0);
+    // Two halves of one character go together.
+    box.SetText(u"a\U0001F600");
+    EXPECT(box.MoveCaret(1) == false && box.Backspace() && box.text() == u"a");
+    box.OnCharacter(27);
+    EXPECT(!paf::PhEditBox::Editing() && box.text() == u"abc");
+    // With a title, a window shows the text. The marks stand for it there too.
+    box.SetTitle(u"Title");
+    box.SetHidden(true);
+    box.BeginEdit();
+    EXPECT(box.caret_shown() && box.Insert(u'd') && box.shown() == u"****");
+    box.EndEdit(true);
+    EXPECT(!box.caret_shown() && box.text() == u"abcd");
+}
+
+void TestMask(const std::filesystem::path& firmware) {
+    const auto rco = paf::Rco::Parse(ReadFile(firmware / "vsh/resource/oskfullkeypanel_plugin.rco"));
+    // This file is not packed, so its texts are in one plain table.
+    EXPECT(rco && rco->Text(1, "msg_prediction") == u"Prediction");
+    EXPECT(rco && !rco->Text(1, "msg_missing"));
+    const auto* const node = rco ? rco->Find(paf::Rco::Texture, "MODE_GUIDE_ALPHABET") : nullptr;
+    EXPECT(node);
+    if (!node) return;
+    const auto image = paf::ReadGim(rco->TextureData(*node).value_or(std::vector<std::uint8_t>{}));
+    EXPECT(image && image->width == 29 && image->height == 30);
+    if (!image) return;
+    int clear = 0, solid = 0;
+    for (std::size_t i = 0; i < image->pixels.size(); i += 4) {
+        EXPECT(image->pixels[i] == 255 && image->pixels[i + 1] == 255 && image->pixels[i + 2] == 255);
+        clear += image->pixels[i + 3] == 0;
+        solid += image->pixels[i + 3] == 255;
+    }
+    EXPECT(clear > 100 && solid > 20);
 }
 
 void TestQrc(const std::filesystem::path& firmware) {
@@ -1724,6 +1889,8 @@ void TestFirmware(const std::filesystem::path& firmware) {
     }
     TestSoundConfig(firmware);
     TestGim(*xmb);
+    TestMask(firmware);
+    if (table) TestEditBox(firmware, *table);
     TestText(firmware);
     TestCategories(firmware);
     TestCategoryRows(firmware);
@@ -1830,7 +1997,9 @@ int main(int argc, char** argv) {
         TestSelect();
         TestSettingList();
         TestPaths();
-        TestCrypto();
+        TestKeyMap();
+    TestSymbolPalette();
+    TestCrypto();
         TestUpdateFile();
         TestRegistry();
         TestSettings();

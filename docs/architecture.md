@@ -62,6 +62,8 @@ In CMake, `vsh` sets `ENABLE_EXPORTS` and each plugin is a `MODULE` library link
 | `src/xuser` | Users and their folders |
 | `src/np` | PSN service: offline, or made-up sample data |
 | `src/user_plugin` | `user_plugin.sprx` |
+| `src/osk_plugin` | `osk_plugin.sprx`, the window of the on-screen keyboard |
+| `src/oskfullkeypanel_plugin` | `oskfullkeypanel_plugin.sprx`, its keys |
 | `src/npsignin_plugin` | `npsignin_plugin.sprx` |
 | `tests` | Tests, including a real plugin loaded through the normal path |
 

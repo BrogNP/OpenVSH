@@ -78,10 +78,29 @@ public:
 
     void SetText(std::u16string text);
     const std::u16string& text() const { return value_; }
-    // At most this many characters.
+    // At most this many characters. Style 0x3E.
     void SetLimit(std::size_t limit) { limit_ = limit; }
     // Shows a mark for each character.
     void SetHidden(bool hidden);
+    bool hidden() const { return hidden_; }
+    // As it is shown: the text, or the marks.
+    std::u16string shown() const;
+    // With a title, the on-screen keyboard has a window of its own with the title and the
+    // text, and the box shows the new text only afterwards. Style 0x34 and method 0x120.
+    void SetTitle(std::u16string title) { title_ = std::move(title); }
+    const std::u16string& title() const { return title_; }
+
+    // The on-screen keyboard, which gets the buttons and characters first. Each call
+    // returns whether it took care of them.
+    class Panel {
+    public:
+        virtual ~Panel() = default;
+        virtual void OnButton(const KeyEvent& event) = 0;
+        virtual bool OnCharacter(char16_t character) = 0;
+    };
+    static void SetPanel(Panel* panel);
+    // Called when editing begins, to bring the panel up. vsh.elf keeps it at 0x732EA8.
+    static void SetPanelLoader(void (*load)());
 
     // What is being typed in, or null.
     static PhEditBox* Editing();
@@ -89,8 +108,21 @@ public:
     // Puts the old text back unless `keep`.
     void EndEdit(bool keep);
     std::function<void(bool kept)> on_edit_end;
-    // One character: 8 deletes, 13 keeps the text and 27 does not.
-    void Type(char16_t character);
+    // From a PC's keyboard: 8 deletes, 13 keeps the text and 27 does not.
+    void OnCharacter(char16_t character);
+    // Puts a character at the caret. False if there is no room.
+    bool Insert(char16_t character);
+    // These say whether there was anything to do.
+    bool Backspace();
+    bool DeleteAll();
+    bool MoveCaret(int by);
+    std::size_t caret() const { return caret_; }
+    // Whether the blinking caret is there at the moment.
+    bool caret_shown() const;
+
+    // The top left corner of its text on the screen, from the last time it was drawn.
+    const Vec3& corner() const { return corner_; }
+    float height() const;
 
     bool modal() const override { return Editing() == this; }
     void OnKeycode(const KeyEvent& event, const FrameClock& clock) override;
@@ -101,7 +133,10 @@ private:
     void Show();
 
     PhText text_;
-    std::u16string value_, before_;
+    PhText before_caret_;  // never drawn, only measured
+    std::u16string value_, before_, title_;
+    std::size_t caret_ = 0;
+    mutable Vec3 corner_;
     std::size_t limit_ = 0;
     bool hidden_ = false;
     float caret_frames_ = 0.0f;

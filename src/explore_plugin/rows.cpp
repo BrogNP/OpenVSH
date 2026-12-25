@@ -118,12 +118,17 @@ void BuildUser(paf::PhXmItem& item, const Row& row, const paf::View& view) {
     }
     if (const auto name = paf::Utf16(row.attribute("name"))) item.SetText(Text::Title, *name);
     item.SetTextX(table.Grid(0x12E));
-    item.SetIconSize({table.Grid(0x12C), table.Grid(0x12D), 0.0f});
-    if (const auto shadow = MakeTexture("user_tex_load_shadow", view)) item.SetShadow(*shadow);
-    // Until there is an avatar.
     const std::string avatar(row.attribute("avatar"));
-    const bool has_avatar = !avatar.empty() && MakeTexture(avatar, view);
-    SetTexture(item, has_avatar ? avatar : "user_tex_load", view, has_avatar);
+    if (!avatar.empty() && MakeTexture(avatar, view)) {
+        // 0x8FF2C, which fits other shapes in. The console's own pictures are all square,
+        // with a wide clear edge.
+        item.SetIconSize({table.Grid(0x10F), table.Grid(0x115), 0.0f});
+        SetTexture(item, avatar, view, true);
+    } else {
+        item.SetIconSize({table.Grid(0x12C), table.Grid(0x12D), 0.0f});
+        if (const auto shadow = MakeTexture("user_tex_load_shadow", view)) item.SetShadow(*shadow);
+        SetTexture(item, "user_tex_load", view, false);
+    }
     if (row.attribute("logged_in").empty()) return;
     if (const auto badge = MakeTexture("tex_indi_Me", view)) {
         item.SetBadge(*badge, {table.Grid(0x160), table.Grid(0x142), 0.0f});

@@ -88,6 +88,17 @@ public:
     using TextAlphas = std::array<float, kTexts>;
     void Draw(DrawContext& context, const Vec3& at, float alpha, const TextAlphas& texts) const;
 
+    // The opacity of this row's texts, on top of the list's. 0x23A4B8 in explore_plugin.
+    void SetLabelAlpha(float alpha, float duration_ms, const FrameClock& clock) {
+        label_alpha_.MoveTo(alpha, duration_ms, clock);
+    }
+    // Moves the icon, and what lies on it, away from its place. IconMove, 0x3B8520.
+    void MoveIcon(const Vec3& offset, float duration_ms, const FrameClock& clock) {
+        icon_offset_.MoveTo(offset, duration_ms, clock);
+    }
+    float LabelAlpha() const { return label_alpha_.value(); }
+    const Vec3& IconOffset() const { return icon_offset_.value(); }
+
     AnimatedPosition position;  // relative to the list's rows
 
     float scale() const { return now_.scale; }
@@ -142,6 +153,8 @@ private:
     std::optional<PhTimer> timer_;
     float icon_alpha_ = 1.0f;
     std::optional<PhTimer> icon_timer_;
+    AnimatedValue label_alpha_{1.0f};
+    AnimatedPosition icon_offset_;
     float glow_ = 0.0f;
     std::optional<PhTimer> glow_timer_;  // 0x100000E
 };

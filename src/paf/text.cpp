@@ -36,6 +36,11 @@ std::optional<TextSprite> MakeTextSprite(const TextImage& line, bool with_glow) 
     TextSprite sprite{*text, {}, CreateTexture(MakeTextShadow(line.image)), line.centre,
                       {static_cast<float>(line.image.width),
                        static_cast<float>(line.image.height), 0.0f}};
+    for (const TextPicture& picture : line.pictures) {
+        if (const auto texture = CreateTexture(*picture.image)) {
+            sprite.pictures.push_back({*texture, picture.centre, picture.size});
+        }
+    }
     if (with_glow) sprite.glow = CreateTexture(MakeTextGlow(line.image));
     return sprite;
 }
@@ -44,6 +49,7 @@ void ReleaseTextSprite(const TextSprite& sprite) {
     ReleaseTexture(sprite.text);
     if (sprite.glow) ReleaseTexture(*sprite.glow);
     if (sprite.shadow) ReleaseTexture(*sprite.shadow);
+    for (const auto& picture : sprite.pictures) ReleaseTexture(picture.texture);
 }
 
 void DrawTextShadow(DrawContext& context, const TextSprite& sprite, const Vec3& centre,
@@ -126,6 +132,10 @@ void PhText::SetText(std::u16string text) {
     for (TextImage& line : *lines) {
         line.centre.x += std::round(right);
         line.centre.y += std::round(up);
+        for (TextPicture& picture : line.pictures) {
+            picture.centre.x += std::round(right);
+            picture.centre.y += std::round(up);
+        }
         if (const auto sprite = MakeTextSprite(line, false)) lines_.push_back(*sprite);
     }
 }
@@ -148,6 +158,11 @@ void PhText::DrawAt(DrawContext& context, const Vec3& at) const {
         }
         DrawSprite(context, line.text, centre, line.size,
                    {colour_[0], colour_[1], colour_[2], opacity});
+        for (const TextSprite::Picture& picture : line.pictures) {
+            DrawSprite(context, picture.texture,
+                       {from.x + picture.centre.x, from.y + picture.centre.y, from.z}, picture.size,
+                       {1.0f, 1.0f, 1.0f, opacity});
+        }
     }
 }
 

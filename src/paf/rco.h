@@ -103,6 +103,7 @@ private:
     std::vector<std::uint8_t> labels_;
     std::vector<std::uint8_t> events_;  // strings, each ended by a zero
     std::vector<TextBlock> texts_;
+    std::vector<std::uint8_t> plain_texts_;  // of every language, in a file that is not packed
     std::vector<std::uint8_t> images_;
     std::vector<std::uint8_t> sounds_;
 };

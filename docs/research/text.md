@@ -72,3 +72,18 @@ Not done: the fade at the ends of clipped text, which needs scrolling titles.
 ## Not done
 
 - Theme fonts (families 3 to 5), the Chinese fonts, wrapping for text that is not left aligned.
+
+## Pictures in text
+
+Characters `F400` to `F7FF` and `F880` to `F8BF` are pictures from `/dev_flash/vsh/resource/imagefont.bin` (`0x392B48`): the buttons of the controller (square is `F882`, L1 is `F888`) and small faces. A picture is as tall as the text size, moves the pen by its own width (`0x393010`) and is in the middle of the line's height (`0x394ECC`). The colour of the text does not count, only its opacity.
+
+The file is big endian. The word at 4 is where the table is, and the half word at 2 how many entries it has. An entry has 16 bytes: offset, packed size, unpacked size, character, width, height and a flag that we do not use. It leads to a zlib stream (`0x380AF4`):
+
+| Offset | |
+|---|---|
+| 3 | Number of frames |
+| 4 | Not used by us |
+| 6 | 12 bytes for each frame: offset, packed size, duration |
+| after | 256 colours as R, G, B, A |
+
+Each frame is a zlib stream of one byte per pixel (`0x380950`). We show only the first frame.

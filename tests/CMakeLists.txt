@@ -10,6 +10,7 @@ add_executable(vsh_tests tests.cpp
     ../src/custom_render_plugin/system_colour.cpp
     ../src/custom_render_plugin/wave.cpp
     ../src/explore_plugin/category.cpp
+    ../src/oskfullkeypanel_plugin/key_map.cpp
     ../src/paf_ext/ac3.cpp
     ../src/raf/player.cpp
     ../src/raf/scene.cpp

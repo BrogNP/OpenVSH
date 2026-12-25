@@ -92,6 +92,7 @@ add_library(vsh_core OBJECT
     src/vsh/date_time.cpp
     src/vsh/firmware.cpp
     src/vsh/message_dialog.cpp
+    src/vsh/keyboard.cpp
     src/vsh/option_menu.cpp
     src/vsh/startup.cpp
     src/xmw/registry.cpp
@@ -178,6 +179,10 @@ openvsh_add_sprx(explore_plugin
     src/explore_plugin/rows.cpp
     src/xmbml/xmbml.cpp)
 openvsh_add_sprx(user_plugin src/user_plugin/user_plugin.cpp)
+openvsh_add_sprx(osk_plugin src/osk_plugin/osk_plugin.cpp)
+openvsh_add_sprx(oskfullkeypanel_plugin
+    src/oskfullkeypanel_plugin/key_map.cpp
+    src/oskfullkeypanel_plugin/oskfullkeypanel_plugin.cpp)
 openvsh_add_sprx(npsignin_plugin src/npsignin_plugin/npsignin_plugin.cpp)
 openvsh_add_sprx(category_setting_plugin
     src/category_setting_plugin/category_setting_plugin.cpp

@@ -6,6 +6,7 @@
 #include "explore_plugin/interface.h"
 #include "explore_plugin/rows.h"
 #include "paf/export.h"
+#include "paf/layout_table.h"
 #include "paf/log.h"
 #include "paf/module.h"
 #include "paf/timer.h"
@@ -105,6 +106,7 @@ public:
         list_.on_push = nullptr;
         list_.on_scroll = std::move(default_on_scroll_);
     }
+    const paf::PhXmList& list() const { return list_; }
     TopView(const TopView&) = delete;
     TopView& operator=(const TopView&) = delete;
 
@@ -144,6 +146,34 @@ public:
         };
     }
 
+    // `current`: this is the category that the XMB shows. 0x6A528 and 0x6B6A8, without
+    // submenus and the option menu.
+    void OnState(bool current, float ms, unsigned state, unsigned mask) {
+        const paf::FrameClock& clock = paf::FrameClock::Current();
+        const paf::LayoutTable& table = paf::LayoutTable::Current();
+        paf::PhXmItem* const focused = list_.item(list_.current());
+        const bool visible = (state & xmb::kVisibility) != 0;
+        const bool question = (state & xmb::kAside) == xmb::kQuestion;
+        if (mask & xmb::kAside) {
+            // The question stands beside the icon of the row it is about.
+            if (question) {
+                list_.SetFocusItemAlpha(1.0f, ms, clock);
+                list_.SetOtherItemAlpha(0.0f, ms, clock);
+                if (focused) {
+                    focused->MoveIcon({table.Grid(0x1EE), table.Grid(0x1EF), 0.0f}, ms, clock);
+                }
+            } else if (!visible && current) {
+                list_.SetShown(false, ms * 0.1f, clock);
+            }
+            if (focused) focused->SetLabelAlpha(question ? 0.0f : 1.0f, ms, clock);
+        }
+        if (question || (mask & xmb::kVisibility) == 0) return;
+        list_.SetFocusItemAlpha(1.0f, ms, clock);
+        list_.SetOtherItemAlpha(visible ? 1.0f : 0.0f, visible ? ms : ms * 0.5f, clock);
+        if (visible && focused) focused->MoveIcon({}, ms, clock);
+        if (current) list_.SetShown(visible, visible ? ms * 1.5f : ms, clock);
+    }
+
 private:
     paf::PhXmList& list_;
     std::vector<explore::Row> rows_;
@@ -174,7 +204,15 @@ std::string_view UrlOf(const Category& category) {
     return category.list == "list_user" ? "category_user_login.xml#root" : "";
 }
 
-// 0x8F9B4, codes 1 and 2.
+// 0x5FA18, with the mask it uses.
+void SetXmbState(unsigned state) {
+    if (const auto* const shell = xmb::Get<xmb::Interface>(xmb::kInterface)) {
+        shell->set_state(state, xmb::kVisibility | 0xC00);
+    }
+}
+
+// 0x8F9B4, codes 1 and 2. The XMB goes away behind the question, all but the icon of the
+// user, and only comes back if the answer is no.
 void Ask(const char* question, std::uint32_t login) {
     static std::uint32_t g_login;
     g_login = login;
@@ -182,9 +220,14 @@ void Ask(const char* question, std::uint32_t login) {
     vsh::MessageDialog::Open(*g_view, "expage_message_dialog",
                              {.text = g_view->GetString(question).value_or(u""),
                               .type = vsh::MessageDialog::Type::YesNo,
-                              .closed = [](int answer) {
-                                  if (answer == vsh::MessageDialog::kYes) vsh::Login(g_login);
-                              }});
+                              .closed =
+                                  [](int answer) {
+                                      const bool yes = answer == vsh::MessageDialog::kYes;
+                                      SetXmbState(yes ? 0 : xmb::kShown);
+                                      if (yes) vsh::Login(g_login);
+                                  },
+                              .place = vsh::MessageDialog::Place::Beside});
+    SetXmbState(xmb::kQuestion);
 }
 
 // 0x8DB08.
@@ -248,7 +291,12 @@ void ShowUsers(std::uint32_t focus) {
                     std::to_string(focus));
 }
 
-explore::Interface g_interface{.load = Load, .show_users = ShowUsers};
+void OnState(paf::PhXmBar& bar, float ms, unsigned state, unsigned mask) {
+    const paf::PhXmList* const current = &bar.items(bar.current());
+    for (const auto& view : g_views) view->OnState(&view->list() == current, ms, state, mask);
+}
+
+explore::Interface g_interface{.load = Load, .on_state = OnState, .show_users = ShowUsers};
 
 paf::ViewCallbacks g_callbacks{
     .init = [](paf::View* view) {

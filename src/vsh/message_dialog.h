@@ -28,6 +28,12 @@ public:
     };
     enum Answer { kYes = 0, kNo = 1, kOk = 0, kCancelled = -1 };
 
+    // Firmware kinds 0 and 2, which also differ in what is behind them.
+    enum class Place {
+        Middle,  // over a dimmed screen
+        Beside,  // right of an icon that stays, with nothing behind the text
+    };
+
     struct Param {
         std::u16string text;
         Type type = Type::Message;
@@ -35,6 +41,7 @@ public:
         std::function<void(int)> closed = {};
         int focus = 0;      // the button it starts on
         bool deep = false;  // a darker back, over another dialog
+        Place place = Place::Middle;
     };
     // Puts it on an open page. The page owns it. Null if the page is not open.
     static MessageDialog* Open(paf::View& view, std::string_view page, Param param);
@@ -60,6 +67,7 @@ private:
 
     Type type_;
     bool deep_;
+    Place place_;
     std::function<void(int)> closed_;
     paf::PhText text_;
     std::vector<std::unique_ptr<paf::PhButton>> buttons_;

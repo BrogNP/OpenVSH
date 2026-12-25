@@ -10,8 +10,12 @@
 namespace vsh {
 namespace {
 
-// The layout of these types, from the table at 0x6FB0B0. First its layout ids.
-constexpr std::uint32_t kTextWidth = 0x9C, kTextMinHeight = 0x9D;
+// The layout ids of each place, from the tables at 0x6FB0B0 and 0x6FAA0C, and then those
+// they share.
+struct Layout {
+    std::uint32_t x, text_width, text_height;  // at most, for the last
+};
+constexpr Layout kMiddle{0, 0x9C, 0x9D}, kBeside{0xAC, 0xAE, 0xAF};
 constexpr std::uint32_t kAboveButtons = 0x9E, kBetweenButtons = 0x9F;
 constexpr std::uint32_t kLineSpacing = 0xA0, kTextSize = 0x14;
 constexpr float kBackMs = 350.0f, kBarsMs = 500.0f, kContentMs = 250.0f, kCloseMs = 200.0f;
@@ -56,14 +60,17 @@ MessageDialog::MessageDialog(Param param)
     : paf::PhWidget("mbox"),
       type_(param.type),
       deep_(param.deep),
+      place_(param.place),
       closed_(std::move(param.closed)),
       text_("mbox_label"),
       wait_ms_(kLayoutMs) {
     const paf::LayoutTable& table = paf::LayoutTable::Current();
+    const Layout& layout = place_ == Place::Beside ? kBeside : kMiddle;
+    if (place_ == Place::Beside) SetPosition({table.Grid(layout.x), 0.0f, 0.0f});
     text_.SetSize(table.Grid(kTextSize));
     text_.SetAnchor(paf::anchor::Centre | paf::anchor::Top);
     text_.SetAlignment(paf::anchor::Left);
-    text_.SetBox(table.Grid(kTextWidth), 0.0f);
+    text_.SetBox(table.Grid(layout.text_width), 0.0f);
     text_.SetWrap(true, table.Grid(kLineSpacing));
     text_.SetShadow(paf::kTextShadow, paf::kTextShadowGrey);
     text_.SetText(std::move(param.text));
@@ -79,7 +86,8 @@ MessageDialog::MessageDialog(Param param)
 
     // 0x386D24. The text hangs from the top of its part, as one block in the middle
     // whose lines start together, and the buttons stand at the bottom.
-    float height = std::max(text_.extent().y, table.Grid(kTextMinHeight));
+    // The console scrolls a text that is too tall. Nothing here has one yet.
+    float height = std::min(text_.extent().y, table.Grid(layout.text_height));
     if (!buttons_.empty()) {
         const float button_height = buttons_.front()->text().extent().y;
         height += table.Grid(kAboveButtons) + button_height;
@@ -177,7 +185,8 @@ void MessageDialog::DrawBar(paf::DrawContext& context, const paf::Vec3& centre) 
 
 void MessageDialog::DrawAt(paf::DrawContext& context, const paf::Vec3& at) const {
     if (wait_ms_ > 0.0f) return;
-    const float back = back_.value() * back_limit_;
+    // Background type 1, for the questions beside an icon, has no picture and no colour.
+    const float back = place_ == Place::Beside ? 0.0f : back_.value() * back_limit_;
     if (back * context.alpha >= paf::kMinAlpha) {
         const paf::Vec3 middle{0.0f, 0.0f, at.z};
         const auto colour = colour_.value();
@@ -191,8 +200,9 @@ void MessageDialog::DrawAt(paf::DrawContext& context, const paf::Vec3& at) const
         }
     }
     const paf::Vec3 from{at.x + position().x, at.y + position().y, at.z + position().z};
+    // The lines cross the whole screen wherever the text is.
     const float bar_y = paf::LayoutTable::Current().Grid(kBarY);
-    for (const float y : {bar_y, -bar_y}) DrawBar(context, {from.x, from.y + y, from.z});
+    for (const float y : {bar_y, -bar_y}) DrawBar(context, {at.x, from.y + y, from.z});
     const float above = std::exchange(context.alpha, context.alpha * content_.value());
     text_.DrawAt(context, from);
     for (const auto& button : buttons_) button->DrawAt(context, from);

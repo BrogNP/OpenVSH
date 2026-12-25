@@ -187,6 +187,8 @@ void PhXmItem::BlinkEnd() {
 
 void PhXmItem::Update(const FrameClock& clock) {
     position.Update(clock);
+    label_alpha_.Update(clock);
+    icon_offset_.Update(clock);
     for (auto& [name, state] : extras_) {
         if (state.wait_ms > 0.0f) {
             state.wait_ms -= clock.GetFrameTime() * 1000.0f;
@@ -223,24 +225,27 @@ void PhXmItem::Draw(DrawContext& context, const Vec3& at, float alpha,
                     const TextAlphas& texts) const {
     // Stored as a byte when set (0x36EE64) and again when drawn (0x36DF30).
     const float icon_alpha = ToByteAndBack(ToByteAndBack(icon_alpha_) * alpha);
+    const Vec3& offset = icon_offset_.value();
+    const Vec3 icon{at.x + offset.x, at.y + offset.y, at.z + offset.z};
     if (icon_alpha > 0.0f) {
         if (shadow_) {
-            DrawSubtracted(context, *shadow_, {at.x + kShadowX, at.y + kShadowY, at.z},
+            DrawSubtracted(context, *shadow_, {icon.x + kShadowX, icon.y + kShadowY, icon.z},
                            IconSize(), kShadowGrey * icon_alpha, {0.0f, 0.0f, 1.0f, 1.0f});
         }
         if (custom_) {
-            custom_->Draw(context, at, IconSize(), icon_alpha);
+            custom_->Draw(context, icon, IconSize(), icon_alpha);
         } else if (texture_) {
-            DrawSprite(context, *texture_, at, IconSize(), {1.0f, 1.0f, 1.0f, icon_alpha});
+            DrawSprite(context, *texture_, icon, IconSize(), {1.0f, 1.0f, 1.0f, icon_alpha});
         }
     }
     if (const float shown = ToByteAndBack(alpha); badge_ && shown > 0.0f) {
         const Vec3& size = badge_->second;
-        DrawSprite(context, badge_->first, at,
+        DrawSprite(context, badge_->first, icon,
                    {size.x * now_.scale, size.y * now_.scale, 0.0f}, {1.0f, 1.0f, 1.0f, shown});
     }
     for (std::size_t i = 0; i < lines_.size(); ++i) {
-        const float text_alpha = ToByteAndBack(ToByteAndBack(now_.text[i]) * alpha * texts[i]);
+        const float text_alpha = ToByteAndBack(ToByteAndBack(now_.text[i]) * alpha * texts[i] *
+                                               label_alpha_.value());
         if (text_alpha < kMinTextAlpha) continue;
         for (const Line& line : lines_[i]) {
             const Vec3 centre{at.x + text_x_[i] + line.centre.x, at.y + text_y_[i] + line.centre.y,
@@ -257,7 +262,8 @@ void PhXmItem::Draw(DrawContext& context, const Vec3& at, float alpha,
     }
     const auto description = static_cast<std::size_t>(Text::Description);
     for (const auto& [name, state] : extras_) {
-        DrawExtra(context, state, at, alpha, now_.text[description] * texts[description]);
+        DrawExtra(context, state, state.extra.to == Extra::To::Icon ? icon : at, alpha,
+                  now_.text[description] * texts[description] * label_alpha_.value());
     }
 }
 

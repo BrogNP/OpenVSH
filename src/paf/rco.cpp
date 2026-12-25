@@ -18,7 +18,7 @@ constexpr int kMaxDepth = 64;
 constexpr std::size_t kMaxInflated = 256u << 20;
 
 // Header word indices.
-enum HeaderField { Version = 1, Compression = 3, MainTable = 4, Labels = 16, Events = 18, Images = 32, Sounds = 34 };
+enum HeaderField { Version = 1, Compression = 3, MainTable = 4, Texts = 14, Labels = 16, Events = 18, Images = 32, Sounds = 34 };
 
 std::uint16_t Read16(Bytes data, std::size_t offset) {
     if (offset > data.size() || data.size() - offset < 2) throw std::runtime_error("truncated");
@@ -154,6 +154,10 @@ std::expected<Rco, std::string> Rco::Parse(std::span<const std::uint8_t> file) t
             at += step;
         }
     }
+    if (!tree_end && field(Texts) != kNone) {
+        const Bytes texts = Slice(file, field(Texts), field(Texts + 1));
+        rco.plain_texts_.assign(texts.begin(), texts.end());
+    }
     if (field(Images) != kNone) {
         const Bytes images = Slice(file, field(Images), field(Images + 1));
         rco.images_.assign(images.begin(), images.end());
@@ -227,7 +231,7 @@ std::expected<std::u16string, std::string> Rco::TextAt(std::uint16_t language,
                                                        std::string_view name,
                                                        std::uint32_t index) const try {
     const auto block = std::ranges::find(texts_, language, &TextBlock::language);
-    if (block == texts_.end()) {
+    if (block == texts_.end() && plain_texts_.empty()) {
         return std::unexpected(std::format("no text for language {}", language));
     }
     for (const Node& node : nodes_) {
@@ -246,7 +250,8 @@ std::expected<std::u16string, std::string> Rco::TextAt(std::uint16_t language,
                  labels_[label + name.size()] != 0)) {
                 continue;
             }
-            const auto strings = Inflate(block->packed, block->size);
+            const auto strings = block == texts_.end() ? plain_texts_
+                                                       : Inflate(block->packed, block->size);
             const Bytes bytes = Slice(strings, node.U32(entry + 8), node.U32(entry + 4));
             std::u16string text;
             for (std::size_t at = 0; at + 1 < bytes.size(); at += 2) {

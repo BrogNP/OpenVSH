@@ -7,6 +7,9 @@ namespace xmb {
 // The parts of the XMB's state in use so far. See docs/research/settings.md.
 inline constexpr unsigned kDepth = 0x0F;  // how many submenus deep
 inline constexpr unsigned kShown = 0x40, kVisibility = 0x1C0;
+// Other things that take the place of the XMB while its bar stays where it is. Only a
+// question about the focused row exists so far, which keeps the icon of that row.
+inline constexpr unsigned kQuestion = 0x400, kAside = 0xE00;
 inline constexpr unsigned kLogin = 0x1000;  // in the mask: the looks for changing the user
 
 // Interface 'XMB2' of the xmb_plugin view.

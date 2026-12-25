@@ -28,6 +28,8 @@ constexpr std::pair<int, std::uint32_t> kKeys[] = {
     {VK_ESCAPE, pad::Circle}, {VK_TAB, pad::Triangle}, {VK_SPACE, pad::Square},
 };
 
+bool IsArrow(int key) { return key >= VK_LEFT && key <= VK_DOWN; }
+
 class Win32Window final : public Window {
 public:
     Win32Window(const std::string& title, Extent size) {
@@ -78,7 +80,8 @@ public:
         for (std::size_t i = 0; i < std::size(kKeys); ++i) {
             const bool held = (GetAsyncKeyState(kKeys[i].first) & 0x8000) != 0;
             // The key that ended the typing does not count until it is pressed again.
-            if (text_input_) {
+            // Typing takes the keys that make characters. The arrows still work.
+            if (text_input_ && !IsArrow(kKeys[i].first)) {
                 muted_[i] = held;
             } else if (!held) {
                 muted_[i] = false;

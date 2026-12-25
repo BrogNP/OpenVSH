@@ -17,7 +17,7 @@ std::uint32_t Read(Bytes data, std::size_t offset, int size) {
     return value;
 }
 
-constexpr std::uint32_t kRgba = 3, kDxt1 = 8, kDxt3 = 9, kDxt5 = 10;
+constexpr std::uint32_t kRgba = 3, kMask = 5, kDxt1 = 8, kDxt3 = 9, kDxt5 = 10;
 
 // Four colours or eight opacities, evenly spaced between two.
 int Mix(int a, int b, int step, int steps) { return ((steps - step) * a + step * b) / steps; }
@@ -87,7 +87,7 @@ gfx::Image ReadImage(Bytes block) {
     const std::uint32_t order = Read(data, 0x06, 2);
     gfx::Image image{Read(data, 0x08, 2), Read(data, 0x0A, 2), 1, {}};
     const bool blocks = format == kDxt1 || format == kDxt3 || format == kDxt5;
-    if ((format != kRgba && !blocks) || order != 0) {
+    if ((format != kRgba && format != kMask && !blocks) || order != 0) {
         throw std::runtime_error(std::format("unsupported GIM format {} order {}", format, order));
     }
     if (image.width == 0 || image.width > 4096 || image.height == 0 || image.height > 4096) {
@@ -116,14 +116,23 @@ gfx::Image ReadImage(Bytes block) {
         return image;
     }
     const std::size_t align = std::max(Read(data, 0x0E, 2), 1u);
-    const std::size_t pitch = (row + align - 1) / align * align;
-    if (start > data.size() || data.size() - start < pitch * (image.height - 1) + row) {
+    // A mask has only opacities, one byte each. The widget gives it its colour.
+    const std::size_t used = format == kMask ? image.width : row;
+    const std::size_t pitch = (used + align - 1) / align * align;
+    if (start > data.size() || data.size() - start < pitch * (image.height - 1) + used) {
         throw std::runtime_error("the GIM is cut short");
     }
     image.pixels.resize(row * image.height);
     for (std::size_t y = 0; y < image.height; ++y) {
         const std::uint8_t* const from = data.data() + start + y * pitch;
         std::uint8_t* const to = image.pixels.data() + y * row;
+        if (format == kMask) {
+            for (std::size_t x = 0; x < image.width; ++x) {
+                std::memset(to + 4 * x, 0xFF, 3);
+                to[4 * x + 3] = from[x];
+            }
+            continue;
+        }
         for (std::size_t x = 0; x < row; x += 4) {  // R, G, B, A
             to[x] = from[x + 2];
             to[x + 1] = from[x + 1];

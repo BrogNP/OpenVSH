@@ -14,6 +14,12 @@ struct TextSprite {
     gfx::TextureId text;
     std::optional<gfx::TextureId> glow, shadow;
     Vec3 centre, size;
+    // Only PhText draws these.
+    struct Picture {
+        gfx::TextureId texture;
+        Vec3 centre, size;
+    };
+    std::vector<Picture> pictures{};
 };
 // Empty if there is no renderer, as in the tests.
 std::optional<TextSprite> MakeTextSprite(const TextImage& line, bool with_glow);
@@ -57,6 +63,7 @@ public:
     // Of the lines as drawn, without the box. Known even without a renderer.
     const Vec3& extent() const { return extent_; }
 
+    void SetColour(const std::array<float, 4>& colour) { colour_ = colour; }
     // Style 0x39. The shade is the one in the resource.
     void SetShadow(const Vec3& offset) { shadow_ = offset; }
     void SetShadow(const Vec3& offset, float grey) {

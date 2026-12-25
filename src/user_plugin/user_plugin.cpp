@@ -143,6 +143,7 @@ void OnInit(paf::View* view, const paf::EventArgs&) {
         if (!IsTaken(name)) break;
     }
     box->SetLimit(kMaxName);
+    box->SetTitle(String("msg_user_name"));
     box->SetText(name);
     box->on_edit_end = OnEditEnd;
 }

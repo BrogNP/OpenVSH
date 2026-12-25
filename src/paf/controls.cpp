@@ -18,6 +18,11 @@ constexpr float kFieldMargin = 0.5f;     // of the text size, on both sides toge
 constexpr float kCaretWidth = 2.0f, kCaretExtra = 4.0f, kCaretFrames = 30.0f;
 
 PhEditBox* g_editing = nullptr;
+PhEditBox::Panel* g_panel = nullptr;
+void (*g_load_panel)() = nullptr;
+
+// The second half of a character outside the first 65536.
+bool IsLowHalf(char16_t c) { return c >= 0xDC00 && c < 0xE000; }
 
 bool IsArrow(Keycode code) { return code >= Keycode::Up && code <= Keycode::Right; }
 
@@ -109,8 +114,9 @@ void PhButton::DrawAt(DrawContext& context, const Vec3& at) const {
 }
 
 PhEditBox::PhEditBox(const Rco::Node& node, const LayoutTable& table)
-    : PhControl(node, table), text_(node, table) {
+    : PhControl(node, table), text_(node, table), before_caret_(node, table) {
     text_.SetWrap(false);
+    before_caret_.SetWrap(false);
     text_.SetPosition({});
 }
 
@@ -120,14 +126,28 @@ PhEditBox::~PhEditBox() {
 
 PhEditBox* PhEditBox::Editing() { return g_editing; }
 
+void PhEditBox::SetPanel(Panel* panel) { g_panel = panel; }
+void PhEditBox::SetPanelLoader(void (*load)()) { g_load_panel = load; }
+
+float PhEditBox::height() const { return text_.box().y > 0.0f ? text_.box().y : text_.size(); }
+
 void PhEditBox::Show() {
-    text_.SetText(hidden_ ? std::u16string(value_.size(), u'*') : value_);
     caret_frames_ = 0.0f;
+    if (g_editing == this && !title_.empty()) return;
+    text_.SetText(shown());
+    before_caret_.SetText(shown().substr(0, caret_));
 }
+
+std::u16string PhEditBox::shown() const {
+    return hidden_ ? std::u16string(value_.size(), u'*') : value_;
+}
+
+bool PhEditBox::caret_shown() const { return g_editing == this && caret_frames_ < kCaretFrames; }
 
 void PhEditBox::SetText(std::u16string text) {
     value_ = std::move(text);
     if (limit_ != 0 && value_.size() > limit_) value_.resize(limit_);
+    caret_ = value_.size();
     Show();
 }
 
@@ -140,35 +160,67 @@ void PhEditBox::BeginEdit() {
     if (g_editing) return;
     g_editing = this;
     before_ = value_;
-    caret_frames_ = 0.0f;
+    caret_ = value_.size();
+    Show();
+    if (g_load_panel) g_load_panel();
 }
 
 void PhEditBox::EndEdit(bool keep) {
     if (g_editing != this) return;
     g_editing = nullptr;
-    if (!keep) SetText(before_);
+    if (keep) {
+        Show();
+    } else {
+        SetText(before_);
+    }
     // It may close the page.
     if (const auto call = on_edit_end) call(keep);
 }
 
-void PhEditBox::Type(char16_t character) {
-    if (g_editing != this) return;
-    if (character == 8) {
-        if (value_.empty()) return;
-        value_.pop_back();
-        // Both halves of a character outside the first 65536.
-        if (!value_.empty() && value_.back() >= 0xD800 && value_.back() < 0xDC00) value_.pop_back();
-        return Show();
+void PhEditBox::OnCharacter(char16_t character) {
+    if (g_editing != this || (g_panel && g_panel->OnCharacter(character))) return;
+    switch (character) {
+        case 8: Backspace(); return;
+        case 13: return EndEdit(true);
+        case 27: return EndEdit(false);
+        default: Insert(character);
     }
-    if (character == 13) return EndEdit(true);
-    if (character == 27) return EndEdit(false);
-    if (character < 32 || character == 127 || (limit_ != 0 && value_.size() >= limit_)) return;
-    value_.push_back(character);
+}
+
+bool PhEditBox::Insert(char16_t character) {
+    if (character < 32 || character == 127 || (limit_ != 0 && value_.size() >= limit_)) return false;
+    value_.insert(caret_++, 1, character);
     Show();
+    return true;
+}
+
+bool PhEditBox::Backspace() {
+    const std::size_t end = caret_;
+    if (!MoveCaret(-1)) return false;
+    value_.erase(caret_, end - caret_);
+    Show();
+    return true;
+}
+
+bool PhEditBox::DeleteAll() {
+    if (value_.empty()) return false;
+    SetText({});
+    return true;
+}
+
+bool PhEditBox::MoveCaret(int by) {
+    if (by < 0 ? caret_ == 0 : caret_ >= value_.size()) return false;
+    // Over both halves of a character that has two.
+    do {
+        caret_ = by < 0 ? caret_ - 1 : caret_ + 1;
+    } while (caret_ > 0 && caret_ < value_.size() && IsLowHalf(value_[caret_]));
+    Show();
+    return true;
 }
 
 void PhEditBox::OnKeycode(const KeyEvent& event, const FrameClock& clock) {
     if (g_editing != this) return PhControl::OnKeycode(event, clock);
+    if (g_panel) return g_panel->OnButton(event);
     if (!event.pressed || event.repeat) return;
     if (event.code == Keycode::Decide || event.code == Keycode::Start) EndEdit(true);
     if (event.code == Keycode::Cancel) EndEdit(false);
@@ -185,8 +237,8 @@ void PhEditBox::DrawAt(DrawContext& context, const Vec3& at) const {
     const float above = std::exchange(context.alpha, context.alpha * alpha.value());
     const Vec3 from{at.x + position().x, at.y + position().y, at.z + position().z};
     const float margin = text_.size() * kFieldMargin;
-    const float height = text_.box().y > 0.0f ? text_.box().y : text_.size();
-    const Vec3 size{text_.box().x + margin, height + margin, 0.0f};
+    corner_ = {from.x - text_.box().x * 0.5f, from.y, from.z};
+    const Vec3 size{text_.box().x + margin, height() + margin, 0.0f};
     const Vec3 centre{from.x, from.y + LayoutTable::Current().Grid(kFieldY), from.z};
     const std::array white{1.0f, 1.0f, 1.0f, 1.0f};
     constexpr Parts kBoth{.x = true, .y = true};
@@ -201,9 +253,9 @@ void PhEditBox::DrawAt(DrawContext& context, const Vec3& at) const {
         }
     }
     text_.DrawAt(context, from);
-    if (editing && caret_frames_ < kCaretFrames) {
+    if (caret_shown() && title_.empty()) {
         if (const auto dot = White()) {
-            const float x = from.x - text_.box().x * 0.5f + text_.extent().x - 1.0f;
+            const float x = corner_.x + before_caret_.extent().x - 1.0f;
             DrawSprite(context, *dot, {x, centre.y, from.z},
                        {kCaretWidth, text_.size() + kCaretExtra, 0.0f}, white);
         }

@@ -119,40 +119,62 @@ void ShowIndicator() {
     xmb::indicator::Show((g_state & xmb::kVisibility) != 0 && (g_state & 0x30) == 0, kMoveMs);
 }
 
-// Part of 0x2838. The numbers are from 0x17F50 on.
-void SetVisible(paf::PhXmBar& bar, bool visible, bool login) {
+// Part of 0x2838. The numbers are from 0x17F50 on. Returns how long the icons and rows
+// take, which are gone long before the bar itself is.
+float SetVisible(paf::PhXmBar& bar, bool visible, bool login) {
     constexpr float kAway = 3.0f;
     const paf::FrameClock& clock = paf::FrameClock::Current();
     if (visible && login) {
         bar.ShowFade(500.0f, clock, 240.0f);
         bar.SetNear(kAway, 0.0f, clock);
         bar.SetNear(0.0f, 500.0f, clock, 240.0f);
+        return 500.0f;
     } else if (visible) {
         bar.ShowFade(kMoveMs * 1.2f, clock);
         bar.SetNear(0.0f, kMoveMs * 1.5f, clock);
+        return kMoveMs;
     } else if (login) {
         bar.HideFade(380.0f, clock);
-    } else {
-        bar.HideFade(kMoveMs * 10.0f, clock);
-        bar.SetNear(kAway, kMoveMs * 1.5f, clock, 10.0f);
+        return 380.0f;
+    }
+    bar.HideFade(kMoveMs * 10.0f, clock);
+    bar.SetNear(kAway, kMoveMs * 1.5f, clock, 10.0f);
+    return kMoveMs * 1.5f;
+}
+
+// The last parts of 0x2838 for all but the depth of submenus.
+void ShowParts(paf::PhXmBar& bar, float ms, unsigned mask) {
+    const float shown = (g_state & xmb::kVisibility) != 0 ? 1.0f : 0.0f;
+    bar.SetTopAlpha(shown, (g_state & xmb::kDepth) != 0 ? 0.0f : shown, ms,
+                    paf::FrameClock::Current());
+    const paf::View* const view = paf::View::Find("explore_plugin");
+    if (const auto* const explore = view ? static_cast<const explore::Interface*>(
+                                               view->GetInterface(explore::kInterface))
+                                         : nullptr) {
+        explore->on_state(bar, ms, g_state, mask);
     }
 }
 
-// 0x2838. Only the depth of submenus, and showing and hiding it all, exist so far.
+// 0x2838. Only the depth of submenus, showing and hiding it all, and a question over it
+// exist so far.
 void SetState(unsigned value, unsigned mask) {
     paf::PhXmBar* const bar = Bar();
     const unsigned before = g_state;
     const unsigned now = (before & ~mask) | (value & mask);
     if (!bar || now == before) return;
-    const unsigned seen = now & xmb::kVisibility;
-    if (((now ^ before) & ~(xmb::kDepth | xmb::kVisibility)) || (seen != 0 && seen != xmb::kShown)) {
+    constexpr unsigned kParts = xmb::kVisibility | xmb::kAside;
+    const unsigned seen = now & xmb::kVisibility, aside = now & xmb::kAside;
+    if (((now ^ before) & ~(xmb::kDepth | kParts)) || (seen != 0 && seen != xmb::kShown) ||
+        (aside != 0 && (aside != xmb::kQuestion || seen != 0))) {
         paf::Log("xmb_plugin: state {:#x} is not implemented", now);
         return;
     }
-    if ((now ^ before) & xmb::kVisibility) {
-        SetVisible(*bar, seen != 0, (mask & xmb::kLogin) != 0);
-        g_state = (before & ~xmb::kVisibility) | seen;
+    if ((now ^ before) & kParts) {
+        const float ms =
+            aside != 0 ? kMoveMs : SetVisible(*bar, seen != 0, (mask & xmb::kLogin) != 0);
+        g_state = (before & ~kParts) | seen | aside;
         ShowIndicator();
+        ShowParts(*bar, ms, mask);
         if (((now ^ before) & xmb::kDepth) == 0) return;
     }
     // The firmware tells every category. The others are out of sight.

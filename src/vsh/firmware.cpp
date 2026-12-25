@@ -37,11 +37,7 @@ std::filesystem::path FindFirmware(const std::filesystem::path& program_folder) 
     std::error_code error;
     const auto installed = InstalledFirmware(program_folder);
     if (std::filesystem::exists(installed / "vsh/etc/version.txt", error)) return installed;
-    // UTF-8, written by CMake from OPENVSH_FIRMWARE_DIR.
-    std::ifstream file(program_folder / "firmware.txt");
-    std::string line;
-    std::getline(file, line);
-    return std::u8string(line.begin(), line.end());
+    return {};
 }
 
 void InstallFirmware(const std::filesystem::path& path,

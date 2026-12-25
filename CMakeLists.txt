@@ -10,12 +10,6 @@ set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 # one C++ runtime.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 
-set(OPENVSH_FIRMWARE_DIR "" CACHE PATH
-    "A 4.93 dev_flash folder. Enables the tests that read firmware files, and is what vsh uses by default.")
-if(OPENVSH_FIRMWARE_DIR)
-    file(GENERATE OUTPUT "$<TARGET_FILE_DIR:vsh>/firmware.txt" CONTENT "${OPENVSH_FIRMWARE_DIR}\n")
-endif()
-
 include(FetchContent)
 set(FETCHCONTENT_QUIET ON)
 set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)

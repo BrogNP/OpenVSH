@@ -1790,10 +1790,8 @@ void TestColdBootAnimation(const std::filesystem::path& firmware) {
 
 void TestFirmware(const std::filesystem::path& firmware) {
     {
-        std::ifstream file(firmware / "vsh/module/custom_render_plugin.sprx", std::ios::binary);
-        const pup::Bytes self{std::istreambuf_iterator<char>(file), {}};
-        const auto table = pup::ReadModule(self, 0x97C18, custom_render::Wave::kStartSize,
-                                           pup::kModuleKeys);
+        // Taken out of the firmware's plugin when it was installed.
+        const auto table = ReadFile(firmware / "vsh/module/custom_render_plugin.wave");
         EXPECT(custom_render::Wave::ReadStart(table).has_value());
     }
 
@@ -1981,6 +1979,10 @@ void TestWideArea() {
 
 int main(int argc, char** argv) {
     if (argc > 1) {
+        if (!std::filesystem::exists(std::filesystem::path(argv[1]) / "vsh/etc/version.txt")) {
+            std::printf("no firmware in %s: start vsh once to install it\n", argv[1]);
+            return 77;
+        }
         TestFirmware(argv[1]);
     } else {
         TestFrameClock();

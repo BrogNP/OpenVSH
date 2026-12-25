@@ -32,8 +32,6 @@ openvsh_warnings(test_plugin)
 
 # Independent, so `ctest -j` runs them together.
 add_test(NAME unit COMMAND vsh_tests)
-if(OPENVSH_FIRMWARE_DIR)
-    add_test(NAME firmware COMMAND vsh_tests "${OPENVSH_FIRMWARE_DIR}")
-else()
-    message(STATUS "OPENVSH_FIRMWARE_DIR is not set, so the firmware tests are off")
-endif()
+# Reads the firmware that vsh has installed beside itself, and is skipped without it.
+add_test(NAME firmware COMMAND vsh_tests "$<TARGET_FILE_DIR:vsh>/dev_flash")
+set_tests_properties(firmware PROPERTIES SKIP_RETURN_CODE 77)

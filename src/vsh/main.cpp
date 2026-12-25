@@ -66,9 +66,8 @@ constexpr const char* kUsage =
     "--skip-boot goes straight to the XMB.\n"
     "--record-sound writes what is played as raw 32-bit floats at 48 kHz, for checks.\n"
     "A 4.93 PUP is unpacked first and is then used from there on.\n"
-    "Without --firmware, the folder comes from OPENVSH_FIRMWARE, then from an installed\n"
-    "PUP, then from firmware.txt beside vsh.exe. With none of these, a setup window asks\n"
-    "for a PUP.";
+    "Without --firmware, the folder comes from OPENVSH_FIRMWARE, and is otherwise dev_flash\n"
+    "beside vsh.exe. If that has no firmware, a setup window asks for a PUP.";
 
 Options ParseOptions(int argc, char** argv, const std::filesystem::path& program_folder) {
     Options options;

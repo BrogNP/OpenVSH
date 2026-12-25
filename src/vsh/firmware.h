@@ -13,8 +13,7 @@ namespace vsh {
 // holds our own libraries too.
 std::filesystem::path InstalledFirmware(const std::filesystem::path& program_folder);
 
-// The dev_flash folder to use when none was asked for: the installed one, else the one
-// that firmware.txt beside the program names. Empty if there is neither.
+// InstalledFirmware() if there is firmware in it, else empty.
 std::filesystem::path FindFirmware(const std::filesystem::path& program_folder);
 
 // Unpacks a 4.93 update file to InstalledFirmware(), and takes the wave's table from

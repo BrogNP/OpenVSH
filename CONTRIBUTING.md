@@ -18,16 +18,16 @@ A complete UI: every Settings menu and all of PAF ported. A menu whose function 
 
 ## Setting up
 
-You need Windows, Visual Studio with C++, CMake 3.25 or newer, a GPU with Vulkan 1.3, and your own 4.93 `dev_flash` folder. The first configure downloads zlib, volk, glslang, FreeType and the Vulkan headers.
+You need Windows, Visual Studio with C++, CMake 3.25 or newer, a GPU with Vulkan 1.3, and your own 4.93 `PS3UPDAT.PUP`. The first configure downloads zlib, volk, glslang, FreeType and the Vulkan headers.
 
 ```
-cmake -S . -B build -DOPENVSH_FIRMWARE_DIR=<dev_flash folder>
+cmake -S . -B build
 cmake --build build --config Debug --parallel
+build\Debug\vsh.exe <PS3UPDAT.PUP>
 ctest --test-dir build -C Debug -j 2
-build\Debug\vsh.exe
 ```
 
-Without `OPENVSH_FIRMWARE_DIR` the tests that read firmware files are skipped, so set it before sending a change.
+The first start unpacks the firmware to `dev_flash` beside `vsh.exe`, as in a release. Later starts need no argument. `Debug` and `Release` each have their own. Until it is there, the test that reads firmware files is skipped, so install it before sending a change.
 
 Options for development:
 
@@ -74,4 +74,4 @@ Build the `Release` configuration and package only these from `build/Release`:
 - `README.md`, `LICENSE` and `THIRD-PARTY-NOTICES.txt`
 - the `.dll` files under `dev_flash/vsh/module`
 
-**Do not ship** `firmware.txt` or `custom_render_plugin.wave`, which the program or the build may have put there: a path on your machine and firmware data. Players need the Visual C++ runtime and their own update file. The wave table is copied from their firmware when the program starts.
+**Do not ship** anything else: the program puts firmware in the same `dev_flash` folder, and `custom_render_plugin.wave` beside the `.dll` files. Players need the Visual C++ runtime and their own update file. The wave table is copied from their firmware when the program starts.
